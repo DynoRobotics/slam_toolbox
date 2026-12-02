@@ -1098,6 +1098,19 @@ private:
     LocalizedRangeScan * pScan, Pose2Vector & rMeans,
     std::vector<Matrix3> & rCovariances);
 
+  // Near scan sets (NearScanSets): the matching reference is the nearest scans of earlier
+  // passes, in any order, instead of chains of consecutive scans, which need dense scans along
+  // the path. LinkNearChains and TryCloseLoop use these when it is on.
+  void LinkNearScanSet(
+    LocalizedRangeScan * pScan, Pose2Vector & rMeans,
+    std::vector<Matrix3> & rCovariances);
+  kt_bool TryCloseLoopScanSet(LocalizedRangeScan * pScan, const Name & rSensorName);
+  // The count scans of rCandidates whose reference pose is nearest rPose.
+  LocalizedRangeScanVector NearestScans(
+    const LocalizedRangeScanVector & rCandidates, const Pose2 & rPose, kt_int32u count) const;
+  // Adds the path from the previous scan to m_DistanceDriven.
+  void UpdateDistanceDriven(LocalizedRangeScan * pScan);
+
   /**
    * Link the chain of scans to the given scan by finding the closest scan in the chain to the given scan
    * @param rChain
@@ -1192,6 +1205,8 @@ private:
   kt_double m_DistanceDriven = 0.0;
   kt_bool m_HasLastNearChainPose = false;
   Pose2 m_LastNearChainPose;
+  // LinkNearScanSet's throttle: m_DistanceDriven at its last accepted link.
+  kt_double m_LastNearSetAccepted = -std::numeric_limits<kt_double>::infinity();
 
   /**
    * Serialization: class MapperGraph
@@ -3067,6 +3082,11 @@ protected:
   Parameter<kt_double> * m_pNearChainRelinkDistance;
   // L12: match at most this many near chains per scan, longest unattempted first; 0: no cap.
   Parameter<kt_int32u> * m_pNearChainMaxPerScan;
+  // Near scan sets instead of chains (MapperGraph::LinkNearScanSet, TryCloseLoopScanSet), the
+  // number of nearest scans a set holds, and the fewest earlier scans worth a near link.
+  Parameter<kt_bool> * m_pNearScanSets;
+  Parameter<kt_int32u> * m_pNearScanSetSize;
+  Parameter<kt_int32u> * m_pNearScanSetMinimumSize;
   // Stage 6 (REFLECTOR_SLAM.md 5.10): odometry prior.
   Parameter<kt_bool> * m_pOdometryPriorFusion;
   Parameter<kt_double> * m_pOdometryPriorStddevXyPerMeter;
@@ -3197,6 +3217,9 @@ public:
   bool getParamNearChainGated();
   double getParamNearChainRelinkDistance();
   int getParamNearChainMaxPerScan();
+  bool getParamNearScanSets();
+  int getParamNearScanSetSize();
+  int getParamNearScanSetMinimumSize();
   double getParamLoopClosureGateChi2();
   double getParamLoopClosureGateDriftXY();
   double getParamLoopClosureGateDriftYaw();
@@ -3263,6 +3286,9 @@ public:
   void setParamNearChainGated(bool b);
   void setParamNearChainRelinkDistance(double d);
   void setParamNearChainMaxPerScan(int n);
+  void setParamNearScanSets(bool b);
+  void setParamNearScanSetSize(int n);
+  void setParamNearScanSetMinimumSize(int n);
   void setParamLinkChainScans(int n);
   void setParamLinkChainSpreadDistance(double d);
   void setParamNearChainMinimumResponseCoarse(double v);

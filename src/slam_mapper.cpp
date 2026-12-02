@@ -756,6 +756,27 @@ void SMapper::configure(const rclcpp::Node::SharedPtr & node)
   node->get_parameter("near_chain_max_per_scan", near_chain_max_per_scan);
   mapper_->setParamNearChainMaxPerScan(near_chain_max_per_scan);
 
+  bool near_scan_sets = false;
+  if (!node->has_parameter("near_scan_sets")) {
+    node->declare_parameter("near_scan_sets", near_scan_sets);
+  }
+  node->get_parameter("near_scan_sets", near_scan_sets);
+  mapper_->setParamNearScanSets(near_scan_sets);
+
+  int near_scan_set_size = 10;
+  if (!node->has_parameter("near_scan_set_size")) {
+    node->declare_parameter("near_scan_set_size", near_scan_set_size);
+  }
+  node->get_parameter("near_scan_set_size", near_scan_set_size);
+  mapper_->setParamNearScanSetSize(near_scan_set_size);
+
+  int near_scan_set_minimum_size = 3;
+  if (!node->has_parameter("near_scan_set_minimum_size")) {
+    node->declare_parameter("near_scan_set_minimum_size", near_scan_set_minimum_size);
+  }
+  node->get_parameter("near_scan_set_minimum_size", near_scan_set_minimum_size);
+  mapper_->setParamNearScanSetMinimumSize(near_scan_set_minimum_size);
+
   bool loop_closure_move_scan = true;
   if (!node->has_parameter("loop_closure_move_scan")) {
     node->declare_parameter("loop_closure_move_scan", loop_closure_move_scan);

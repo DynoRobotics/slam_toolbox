@@ -2573,6 +2573,9 @@ kt_bool MapperGraph::MatchChainGated(
 kt_bool MapperGraph::TryCloseLoop(LocalizedRangeScan * pScan, const Name & rSensorName)
 {
   const ScopedSeconds timed(m_PhaseSeconds.loop);
+  if (m_pMapper->m_pNearScanSets->GetValue()) {
+    return TryCloseLoopScanSet(pScan, rSensorName);
+  }
   kt_bool loopClosed = false;
 
   kt_int32u scanIndex = 0;
@@ -2720,6 +2723,10 @@ void MapperGraph::LinkNearChains(
 {
   const ScopedSeconds timed(m_PhaseSeconds.near);
   m_LinkOrigin = LinkInfo::kOriginNearChain;
+  if (m_pMapper->m_pNearScanSets->GetValue()) {
+    LinkNearScanSet(pScan, rMeans, rCovariances);
+    return;
+  }
   const std::vector<LocalizedRangeScanVector> nearChains = FindNearChains(pScan);
   m_PhaseSeconds.nearChains += nearChains.size();
   const std::vector<const LocalizedRangeScanVector *> selected = SelectNearChains(pScan, nearChains);
@@ -2762,6 +2769,167 @@ void MapperGraph::LinkNearChains(
   }
 }
 
+void MapperGraph::UpdateDistanceDriven(LocalizedRangeScan * pScan)
+{
+  const Pose2 odometricPose = pScan->GetOdometricPose();
+  if (m_HasLastNearChainPose) {
+    m_DistanceDriven += odometricPose.GetPosition().Distance(m_LastNearChainPose.GetPosition());
+  }
+  m_LastNearChainPose = odometricPose;
+  m_HasLastNearChainPose = true;
+}
+
+LocalizedRangeScanVector MapperGraph::NearestScans(
+  const LocalizedRangeScanVector & rCandidates, const Pose2 & rPose, kt_int32u count) const
+{
+  const kt_bool barycenter = m_pMapper->m_pUseScanBarycenter->GetValue();
+  std::vector<std::pair<kt_double, LocalizedRangeScan *>> byDistance;
+  byDistance.reserve(rCandidates.size());
+  for (LocalizedRangeScan * pCandidate : rCandidates) {
+    byDistance.emplace_back(
+      rPose.GetPosition().SquaredDistance(
+        pCandidate->GetReferencePose(barycenter).GetPosition()), pCandidate);
+  }
+  const size_t kept = std::min(static_cast<size_t>(count), byDistance.size());
+  std::partial_sort(
+    byDistance.begin(), byDistance.begin() + kept, byDistance.end(),
+    [](const auto & a, const auto & b) {
+      return a.first < b.first || (a.first == b.first && a.second->GetStateId() < b.second->GetStateId());
+    });
+  LocalizedRangeScanVector nearest;
+  nearest.reserve(kept);
+  for (size_t i = 0; i < kept; i++) {
+    nearest.push_back(byDistance[i].second);
+  }
+  return nearest;
+}
+
+void MapperGraph::LinkNearScanSet(
+  LocalizedRangeScan * pScan, Pose2Vector & rMeans, std::vector<Matrix3> & rCovariances)
+{
+  // One set of the nearest earlier scans, linked once per NearChainRelinkDistance of path: what
+  // matters is that this pass is tied to the earlier ones near it, not how many of them.
+  UpdateDistanceDriven(pScan);
+  const kt_double relinkDistance = m_pMapper->m_pNearChainRelinkDistance->GetValue();
+  if (relinkDistance > 0.0 && m_DistanceDriven - m_LastNearSetAccepted < relinkDistance) {
+    ++m_NearChainStats.throttled;
+    return;
+  }
+
+  const kt_bool barycenter = m_pMapper->m_pUseScanBarycenter->GetValue();
+  const kt_double maximumDistance = m_pMapper->m_pLinkScanMaximumDistance->GetValue();
+  const kt_double maximumSquaredDistance = math::Square(maximumDistance) + KT_TOLERANCE;
+  const Pose2 scanPose = pScan->GetReferencePose(barycenter);
+
+  // This pass: the scans back from this one while within reach, which FindNearChains leaves
+  // out as the chain holding the scan; the running buffer links to them already.
+  std::set<const LocalizedRangeScan *> thisPass;
+  MapperSensorManager * pSensorManager = m_pMapper->m_pMapperSensorManager;
+  for (kt_int32s id = pScan->GetStateId() - 1; id >= 0; id--) {
+    LocalizedRangeScan * pPrevious = pSensorManager->GetScan(pScan->GetSensorName(), id);
+    if (pPrevious == NULL) {
+      continue;
+    }
+    if (scanPose.GetPosition().SquaredDistance(
+        pPrevious->GetReferencePose(barycenter).GetPosition()) >= maximumSquaredDistance)
+    {
+      break;
+    }
+    thisPass.insert(pPrevious);
+  }
+
+  LocalizedRangeScanVector candidates;
+  for (LocalizedRangeScan * pNear : FindNearLinkedScans(pScan, maximumDistance)) {
+    if (pNear != pScan && thisPass.count(pNear) == 0) {
+      candidates.push_back(pNear);
+    }
+  }
+  if (candidates.empty()) {
+    return;
+  }
+  m_PhaseSeconds.nearChains += 1;
+  if (candidates.size() < m_pMapper->m_pNearScanSetMinimumSize->GetValue()) {
+    return;
+  }
+  const LocalizedRangeScanVector set =
+    NearestScans(candidates, scanPose, m_pMapper->m_pNearScanSetSize->GetValue());
+  m_PhaseSeconds.nearChainsMatched += 1;
+
+  Pose2 mean;
+  Matrix3 covariance;
+  kt_bool link = false;
+  kt_bool ridge = false;
+  if (m_pMapper->m_pNearChainGated->GetValue()) {
+    link = MatchChainGated(pScan, set,
+        m_pMapper->m_pNearChainMinimumResponseCoarse->GetValue(),
+        m_pMapper->m_pLinkMatchMinimumResponseFine->GetValue() - KT_TOLERANCE,
+        m_NearChainStats, mean, covariance, ridge);
+  } else {
+    const kt_double response = m_pMapper->m_pSequentialScanMatcher->MatchScan(pScan, set, mean,
+        covariance, false);
+    link = response > m_pMapper->m_pLinkMatchMinimumResponseFine->GetValue() - KT_TOLERANCE;
+  }
+  if (link) {
+    m_LastNearSetAccepted = m_DistanceDriven;
+    rMeans.push_back(mean);
+    rCovariances.push_back(covariance);
+    LinkChainToScan(set, pScan, mean, covariance);
+  }
+}
+
+kt_bool MapperGraph::TryCloseLoopScanSet(LocalizedRangeScan * pScan, const Name & rSensorName)
+{
+  // A closure: earlier scans near this one that the graph does not already reach from it
+  // within the search distance, as FindPossibleLoopClosure, but in any order.
+  const kt_bool barycenter = m_pMapper->m_pUseScanBarycenter->GetValue();
+  const kt_double maximumDistance = m_pMapper->m_pLoopSearchMaximumDistance->GetValue();
+  const kt_double maximumSquaredDistance = math::Square(maximumDistance) + KT_TOLERANCE;
+  const Pose2 scanPose = pScan->GetReferencePose(barycenter);
+
+  const LocalizedRangeScanVector nearLinkedScans = FindNearLinkedScans(pScan, maximumDistance);
+  const std::set<const LocalizedRangeScan *> linked(nearLinkedScans.begin(), nearLinkedScans.end());
+  LocalizedRangeScanVector candidates;
+  for (auto & idScan : m_pMapper->m_pMapperSensorManager->GetScans(rSensorName)) {
+    LocalizedRangeScan * pCandidate = idScan.second;
+    if (pCandidate == NULL || pCandidate == pScan || linked.count(pCandidate) > 0) {
+      continue;
+    }
+    if (scanPose.GetPosition().SquaredDistance(
+        pCandidate->GetReferencePose(barycenter).GetPosition()) < maximumSquaredDistance)
+    {
+      candidates.push_back(pCandidate);
+    }
+  }
+  const kt_int32u minimumSize = m_pMapper->m_pLoopMatchMinimumChainSize->GetValue();
+  if (candidates.size() < minimumSize) {
+    return false;
+  }
+  const LocalizedRangeScanVector set = NearestScans(candidates, scanPose,
+      std::max(m_pMapper->m_pNearScanSetSize->GetValue(), minimumSize));
+
+  Pose2 bestPose;
+  Matrix3 covariance;
+  kt_bool ridge = false;
+  if (!MatchChainGated(pScan, set,
+    m_pMapper->m_pLoopMatchMinimumResponseCoarse->GetValue(),
+    m_pMapper->m_pLoopMatchMinimumResponseFine->GetValue(), m_LoopClosureStats, bestPose,
+    covariance, ridge))
+  {
+    return false;
+  }
+  m_pMapper->FireBeginLoopClosure("Closing loop...");
+  // As TryCloseLoop: never move the scan to a ridge match's arbitrary position along it.
+  if (m_pMapper->m_pLoopClosureMoveScan->GetValue() && !ridge) {
+    pScan->SetSensorPose(bestPose);
+  }
+  m_LinkOrigin = LinkInfo::kOriginLoopClosure;
+  LinkChainToScan(set, pScan, bestPose, covariance);
+  m_LinkOrigin = LinkInfo::kOriginSequential;
+  CorrectPoses();
+  m_pMapper->FireEndLoopClosure("Loop closed!");
+  return true;
+}
+
 std::vector<const LocalizedRangeScanVector *> MapperGraph::SelectNearChains(
   LocalizedRangeScan * pScan, const std::vector<LocalizedRangeScanVector> & rNearChains)
 {
@@ -2772,12 +2940,7 @@ std::vector<const LocalizedRangeScanVector *> MapperGraph::SelectNearChains(
   // at most maxPerScan of the rest, longest since their last attempt first: the selection
   // rotates through every pass, the oldest included, and one that keeps failing goes to the
   // back after each try.
-  const Pose2 odometricPose = pScan->GetOdometricPose();
-  if (m_HasLastNearChainPose) {
-    m_DistanceDriven += odometricPose.GetPosition().Distance(m_LastNearChainPose.GetPosition());
-  }
-  m_LastNearChainPose = odometricPose;
-  m_HasLastNearChainPose = true;
+  UpdateDistanceDriven(pScan);
 
   const kt_double relinkDistance = m_pMapper->m_pNearChainRelinkDistance->GetValue();
   const kt_int32u maxPerScan = m_pMapper->m_pNearChainMaxPerScan->GetValue();
@@ -3839,6 +4002,21 @@ void Mapper::InitializeParameters()
     "Match at most this many near chains per scan, longest since an attempt first; 0: no cap.",
     0, GetParameterManager());
 
+  m_pNearScanSets = new Parameter<kt_bool>(
+    "NearScanSets",
+    "Match near links and loop closures against the nearest scans in any order, not chains.",
+    false, GetParameterManager());
+
+  m_pNearScanSetSize = new Parameter<kt_int32u>(
+    "NearScanSetSize",
+    "The number of nearest scans a near scan set holds.",
+    10, GetParameterManager());
+
+  m_pNearScanSetMinimumSize = new Parameter<kt_int32u>(
+    "NearScanSetMinimumSize",
+    "The fewest earlier scans within LinkScanMaximumDistance worth a near link.",
+    3, GetParameterManager());
+
   m_pLoopClosureGateDriftYaw = new Parameter<kt_double>(
     "LoopClosureGateDriftYaw",
     "Assumed heading drift (rad) per metre of path for the closure gate.",
@@ -4091,6 +4269,21 @@ double Mapper::getParamNearChainRelinkDistance()
 int Mapper::getParamNearChainMaxPerScan()
 {
   return static_cast<int>(m_pNearChainMaxPerScan->GetValue());
+}
+
+bool Mapper::getParamNearScanSets()
+{
+  return static_cast<bool>(m_pNearScanSets->GetValue());
+}
+
+int Mapper::getParamNearScanSetSize()
+{
+  return static_cast<int>(m_pNearScanSetSize->GetValue());
+}
+
+int Mapper::getParamNearScanSetMinimumSize()
+{
+  return static_cast<int>(m_pNearScanSetMinimumSize->GetValue());
 }
 
 bool Mapper::getParamLoopClosureMoveScan()
@@ -4448,6 +4641,21 @@ void Mapper::setParamNearChainRelinkDistance(double d)
 void Mapper::setParamNearChainMaxPerScan(int n)
 {
   m_pNearChainMaxPerScan->SetValue((kt_int32u)n);
+}
+
+void Mapper::setParamNearScanSets(bool b)
+{
+  m_pNearScanSets->SetValue((kt_bool)b);
+}
+
+void Mapper::setParamNearScanSetSize(int n)
+{
+  m_pNearScanSetSize->SetValue((kt_int32u)n);
+}
+
+void Mapper::setParamNearScanSetMinimumSize(int n)
+{
+  m_pNearScanSetMinimumSize->SetValue((kt_int32u)n);
 }
 
 void Mapper::setParamLoopClosureMoveScan(bool b)
