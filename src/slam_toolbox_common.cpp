@@ -444,8 +444,8 @@ void SlamToolbox::publishVisualizations()
 
   while (rclcpp::ok()) {
     afw_interfaces::msg::ProfilingSlamMap timing;
-    timing.map_ms = timing.graph_ms = timing.map_lock_wait_ms = timing.graph_lock_wait_ms =
-      std::numeric_limits<float>::quiet_NaN();
+    timing.map_ms = timing.map_held_ms = timing.graph_ms = timing.map_lock_wait_ms =
+      timing.graph_lock_wait_ms = std::numeric_limits<float>::quiet_NaN();
     updateMap(&timing);
     if (!isPaused(VISUALIZING_GRAPH)) {
       const auto waiting = std::chrono::steady_clock::now();
@@ -588,34 +588,61 @@ bool SlamToolbox::updateMap(afw_interfaces::msg::ProfilingSlamMap * timing)
   if (sst_->get_subscription_count() == 0) {
     return true;
   }
-  const auto waiting = std::chrono::steady_clock::now();
-  boost::mutex::scoped_lock lock(smapper_mutex_);
-  const auto start = std::chrono::steady_clock::now();
-  if (timing) {
-    timing->map_lock_wait_ms = static_cast<float>(msSince(waiting));
+  // Building traces every reading of every scan: seconds on a large map. Only copying what it
+  // needs holds the mapper, so scans do not wait for the build.
+  double held_ms = 0.0, wait_ms = 0.0;
+  mapper_utils::SMapper::MapSnapshot snapshot;
+  nav_msgs::msg::OccupancyGrid map;
+  {
+    const auto waiting = std::chrono::steady_clock::now();
+    boost::mutex::scoped_lock lock(smapper_mutex_);
+    const auto start = std::chrono::steady_clock::now();
+    wait_ms += msSince(waiting);
+    snapshot = smapper_->snapshotMap();
+    // Frame and resolution; toNavMap sizes the grid.
+    map.header = map_.map.header;
+    map.info = map_.map.info;
+    map.info.width = map.info.height = 0;
+    if (timing) {
+      timing->graph_scans = graphSize(smapper_->getMapper()->GetGraph()).first;
+    }
+    held_ms += msSince(start);
   }
-  OccupancyGrid * occ_grid = smapper_->getOccupancyGrid(resolution_);
+
+  const auto building = std::chrono::steady_clock::now();
+  std::unique_ptr<OccupancyGrid> occ_grid(
+    mapper_utils::SMapper::buildOccupancyGrid(snapshot, resolution_));
   if (!occ_grid) {
     return false;
   }
+  vis_utils::toNavMap(occ_grid.get(), map);
+  map.header.stamp = scan_header.stamp;
+  const double build_ms = msSince(building);
 
-  vis_utils::toNavMap(occ_grid, map_.map);
-
-  // publish map as current
-  map_.map.header.stamp = scan_header.stamp;
-  sst_->publish(
-    std::move(std::make_unique<nav_msgs::msg::OccupancyGrid>(map_.map)));
-  sstm_->publish(
-    std::move(std::make_unique<nav_msgs::msg::MapMetaData>(map_.map.info)));
-  if (timing) {
-    timing->map_ms = static_cast<float>(msSince(start));
-    timing->map_width = map_.map.info.width;
-    timing->map_height = map_.map.info.height;
-    timing->graph_scans = graphSize(smapper_->getMapper()->GetGraph()).first;
+  {
+    const auto waiting = std::chrono::steady_clock::now();
+    boost::mutex::scoped_lock lock(smapper_mutex_);
+    const auto start = std::chrono::steady_clock::now();
+    wait_ms += msSince(waiting);
+    // Reset meanwhile: this is the old map, and resetMap has published the cleared one.
+    if (smapper_->generation() != snapshot.generation) {
+      return true;
+    }
+    map_.map = map;
+    held_ms += msSince(start);
   }
 
-  delete occ_grid;
-  occ_grid = nullptr;
+  // publish map as current
+  const nav_msgs::msg::MapMetaData info = map.info;
+  sst_->publish(std::make_unique<nav_msgs::msg::OccupancyGrid>(std::move(map)));
+  sstm_->publish(std::make_unique<nav_msgs::msg::MapMetaData>(info));
+  if (timing) {
+    timing->map_lock_wait_ms = static_cast<float>(wait_ms);
+    timing->map_held_ms = static_cast<float>(held_ms);
+    timing->map_ms = static_cast<float>(build_ms);
+    timing->map_width = info.width;
+    timing->map_height = info.height;
+  }
   return true;
 }
 

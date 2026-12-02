@@ -18,7 +18,10 @@
 
 /* Author: Steven Macenski */
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
+#include <vector>
 #include "slam_toolbox/slam_mapper.hpp"
 
 namespace mapper_utils
@@ -50,6 +53,8 @@ void SMapper::setMapper(karto::Mapper * mapper)
 /*****************************************************************************/
 {
   mapper_.reset(mapper);
+  map_ranges_.clear();
+  ++generation_;
 }
 
 /*****************************************************************************/
@@ -67,6 +72,112 @@ karto::OccupancyGrid * SMapper::getOccupancyGrid(const double & resolution)
   return karto::OccupancyGrid::CreateFromScans(
     mapper_->GetAllProcessedScans(),
     resolution, (kt_int32u)mapper_->getParamMinPassThrough(), (kt_double)mapper_->getParamOccupancyThreshold());
+}
+
+/*****************************************************************************/
+SMapper::MapSnapshot SMapper::snapshotMap()
+/*****************************************************************************/
+{
+  MapSnapshot snapshot;
+  snapshot.generation = generation_;
+  snapshot.min_pass_through = static_cast<kt_int32u>(mapper_->getParamMinPassThrough());
+  snapshot.occupancy_threshold = mapper_->getParamOccupancyThreshold();
+  const LocalizedRangeScanVector scans = mapper_->GetAllProcessedScans();
+  snapshot.scans.reserve(scans.size());
+  std::unordered_map<kt_int32s, std::shared_ptr<const std::vector<float>>> ranges;
+  ranges.reserve(scans.size());
+  for (LocalizedRangeScan * scan : scans) {
+    LaserRangeFinder * laser = scan ? scan->GetLaserRangeFinder() : nullptr;
+    if (laser == nullptr) {
+      continue;
+    }
+    // Readings never change, so a scan's copy is kept; scans gone since (localization mode
+    // drops old ones) are dropped with the old map below.
+    auto & copy = ranges[scan->GetUniqueId()];
+    const auto known = map_ranges_.find(scan->GetUniqueId());
+    if (known != map_ranges_.end()) {
+      copy = known->second;
+    } else {
+      const kt_double * readings = scan->GetRangeReadings();
+      copy = std::make_shared<const std::vector<float>>(
+        readings, readings + laser->GetNumberOfRangeReadings());
+    }
+    snapshot.scans.push_back(MapScan{scan->GetSensorPose(), copy,
+        laser->GetMinimumAngle(), laser->GetAngularResolution(), laser->GetMinimumRange(),
+        laser->GetMaximumRange(), laser->GetRangeThreshold()});
+    snapshot.bounds.Add(scan->GetBoundingBox());
+  }
+  map_ranges_ = std::move(ranges);
+  return snapshot;
+}
+
+namespace
+{
+// An occupancy grid filled from a snapshot: OccupancyGrid::CreateFromScans and AddScan, with
+// each scan's points computed from its copied pose and readings as LocalizedRangeScan::Update
+// computes its unfiltered points (one per reading, in order).
+class SnapshotOccupancyGrid : public karto::OccupancyGrid
+{
+public:
+  SnapshotOccupancyGrid(
+    kt_int32s width, kt_int32s height, const Vector2<kt_double> & offset, kt_double resolution)
+  : OccupancyGrid(width, height, offset, resolution)
+  {
+  }
+
+  void build(const SMapper::MapSnapshot & snapshot)
+  {
+    m_pCellPassCnt->Resize(GetWidth(), GetHeight());
+    m_pCellPassCnt->GetCoordinateConverter()->SetOffset(GetCoordinateConverter()->GetOffset());
+    m_pCellHitsCnt->Resize(GetWidth(), GetHeight());
+    m_pCellHitsCnt->GetCoordinateConverter()->SetOffset(GetCoordinateConverter()->GetOffset());
+    for (const SMapper::MapScan & scan : snapshot.scans) {
+      addScan(scan);
+    }
+    Update();
+  }
+
+private:
+  void addScan(const SMapper::MapScan & scan)
+  {
+    const Vector2<kt_double> position = scan.sensor_pose.GetPosition();
+    const std::vector<float> & ranges = *scan.ranges;
+    for (std::size_t i = 0; i < ranges.size(); ++i) {
+      const kt_double range = ranges[i];
+      if (range <= scan.minimum_range || range >= scan.maximum_range || std::isnan(range)) {
+        continue;
+      }
+      const kt_double angle = scan.sensor_pose.GetHeading() + scan.minimum_angle +
+        static_cast<kt_double>(i) * scan.angular_resolution;
+      // Up to the range threshold; beyond it the beam only clears cells, its end is no hit.
+      const kt_double traced = std::min(range, scan.range_threshold);
+      const Vector2<kt_double> end(
+        position.GetX() + traced * cos(angle), position.GetY() + traced * sin(angle));
+      RayTrace(position, end, range < scan.range_threshold - KT_TOLERANCE, false);
+    }
+  }
+};
+}  // namespace
+
+/*****************************************************************************/
+karto::OccupancyGrid * SMapper::buildOccupancyGrid(
+  const MapSnapshot & snapshot, double resolution)
+/*****************************************************************************/
+{
+  if (snapshot.scans.empty()) {
+    return nullptr;
+  }
+  // As OccupancyGrid::ComputeDimensions.
+  const kt_double scale = 1.0 / resolution;
+  const Size2<kt_double> size = snapshot.bounds.GetSize();
+  auto * grid = new SnapshotOccupancyGrid(
+    static_cast<kt_int32s>(math::Round(size.GetWidth() * scale)),
+    static_cast<kt_int32s>(math::Round(size.GetHeight() * scale)),
+    snapshot.bounds.GetMinimum(), resolution);
+  grid->SetMinPassThrough(snapshot.min_pass_through);
+  grid->SetOccupancyThreshold(snapshot.occupancy_threshold);
+  grid->build(snapshot);
+  return grid;
 }
 
 /*****************************************************************************/
@@ -692,6 +803,8 @@ void SMapper::Reset()
 /*****************************************************************************/
 {
   mapper_->Reset();
+  map_ranges_.clear();
+  ++generation_;
 }
 
 }  // namespace mapper_utils
