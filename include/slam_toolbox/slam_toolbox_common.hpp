@@ -240,6 +240,12 @@ protected:
   double keyframe_fallback_distance_{0.0};
   double keyframe_correction_distance_{0.0};
   double keyframe_ridge_stddev_{0.0};
+  double keyframe_ridge_hold_distance_{0.0};
+  // Path left in which scans that moved enough are added without a correction attempt, after a
+  // ridge (keyframe_ridge_hold_distance).
+  double keyframe_ridge_remaining_{0.0};
+  // The major stddev of a match's position covariance (m).
+  static double majorStddev(const karto::Matrix3 & covariance);
   // Path since the last correction attempt (keyframe_correction_distance).
   double keyframe_path_since_attempt_{0.0};
   // Path since the last keyframe added or correction accepted, from the odom poses of the
