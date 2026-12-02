@@ -249,6 +249,21 @@ public:
           "p50 %.4f, p90 %.4f, p99 %.4f, max %.4f m; %zu added as ridge keyframes", q(0.1),
           q(0.5), q(0.9), q(0.99), s.back(), ridge_keyframes_);
       }
+      // What the gate saw: response, position jump (m) and heading jump (rad) of the matches.
+      for (const auto & [name, values] : {std::pair<const char *, const std::vector<double> *>{
+            "response", &moving_responses_}, {"position jump", &moving_jumps_},
+          {"heading jump", &moving_turns_}, {"minor stddev", &moving_minor_stddevs_},
+          {"major/minor ratio", &moving_ratios_}})
+      {
+        if (values->empty()) {
+          continue;
+        }
+        std::vector<double> s = *values;
+        std::sort(s.begin(), s.end());
+        const auto q = [&s](double p) {return s[static_cast<std::size_t>(p * (s.size() - 1))];};
+        RCLCPP_INFO(get_logger(), "offline_replay: correction match %s: p10 %.4f, p50 %.4f, "
+          "p90 %.4f, max %.4f", name, q(0.1), q(0.5), q(0.9), s.back());
+      }
     }
     // Every pose the robot was given (keyframes as added, corrections as applied or, rejected,
     // the prediction it went on with), in _poses.csv's columns so eval_gt.py reads it.
@@ -336,6 +351,14 @@ protected:
     if (action == ScanAction::CorrectMoving) {
       const MovingAttempt a = correctMovingPose(laser, scan, pose);
       moving_stddevs_.push_back(a.major_stddev);
+      moving_minor_stddevs_.push_back(a.minor_stddev);
+      moving_ratios_.push_back(a.minor_stddev > 0.0 ? a.major_stddev / a.minor_stddev : 1e9);
+      if (!a.ridge) {
+        moving_responses_.push_back(a.response);
+        moving_jumps_.push_back(a.matched.GetPosition().Distance(a.predicted.GetPosition()));
+        moving_turns_.push_back(std::abs(karto::math::NormalizeAngle(
+          a.matched.GetHeading() - a.predicted.GetHeading())));
+      }
       ridge_keyframes_ += a.ridge ? 1 : 0;
       if (!a.ridge) {
         // Rejected, map->odom stays: the robot goes on at the predicted pose.
@@ -527,6 +550,8 @@ private:
   std::vector<std::pair<int64_t, karto::Pose2>> track_;
   // Each keyframe correction match's major position stddev, and how many were ridges.
   std::vector<double> moving_stddevs_;
+  std::vector<double> moving_responses_, moving_jumps_, moving_turns_;
+  std::vector<double> moving_minor_stddevs_, moving_ratios_;
   std::size_t ridge_keyframes_{0};
 
 public:

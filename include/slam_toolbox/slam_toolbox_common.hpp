@@ -173,8 +173,9 @@ protected:
     karto::Pose2 predicted;  // robot pose in the map frame
     karto::Pose2 matched;
     double response{-1.0};
-    // Standard deviation of the match's position along its least certain axis (m).
+    // Standard deviation of the match's position along its least and most certain axes (m).
     double major_stddev{0.0};
+    double minor_stddev{0.0};
   };
   MovingAttempt correctMovingPose(
     karto::LaserRangeFinder * laser, const sensor_msgs::msg::LaserScan::ConstSharedPtr & scan,
@@ -240,12 +241,16 @@ protected:
   double keyframe_fallback_distance_{0.0};
   double keyframe_correction_distance_{0.0};
   double keyframe_ridge_stddev_{0.0};
+  double keyframe_ridge_ratio_{0.0};
   double keyframe_ridge_hold_distance_{0.0};
   // Path left in which scans that moved enough are added without a correction attempt, after a
   // ridge (keyframe_ridge_hold_distance).
   double keyframe_ridge_remaining_{0.0};
-  // The major stddev of a match's position covariance (m).
-  static double majorStddev(const karto::Matrix3 & covariance);
+  // The standard deviations of a match's position along its least and most certain axes (m).
+  static std::pair<double, double> positionStddevs(const karto::Matrix3 & covariance);
+  // A ridge (keyframe_ridge_stddev, keyframe_ridge_ratio): uncertain along one axis, as along a
+  // corridor, not merely uncertain, as among small scattered objects.
+  bool isRidge(double major_stddev, double minor_stddev) const;
   // Path since the last correction attempt (keyframe_correction_distance).
   double keyframe_path_since_attempt_{0.0};
   // Path since the last keyframe added or correction accepted, from the odom poses of the

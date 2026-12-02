@@ -339,6 +339,8 @@ void SlamToolbox::setParams()
   // A correction match whose position is less certain than this along some axis (m) is a ridge,
   // e.g. along a corridor: the scan is added as a keyframe instead; 0: never.
   keyframe_ridge_stddev_ = this->declare_parameter("keyframe_ridge_stddev", 0.0);
+  // ...and at least this many times less certain along it than across it; 0: any shape.
+  keyframe_ridge_ratio_ = this->declare_parameter("keyframe_ridge_ratio", 0.0);
   // After a ridge, scans are added without a correction attempt for this much path, renewed by
   // every scan added there that is a ridge itself: one match per scan along a corridor.
   keyframe_ridge_hold_distance_ = this->declare_parameter("keyframe_ridge_hold_distance", 0.0);
@@ -839,11 +841,21 @@ SlamToolbox::ScanAction SlamToolbox::classifyScan(
 }
 
 /*****************************************************************************/
-double SlamToolbox::majorStddev(const Matrix3 & covariance)
+std::pair<double, double> SlamToolbox::positionStddevs(const Matrix3 & covariance)
 /*****************************************************************************/
 {
   const double a = covariance(0, 0), b = covariance(0, 1), c = covariance(1, 1);
-  return std::sqrt(std::max(0.0, 0.5 * (a + c) + std::sqrt(0.25 * (a - c) * (a - c) + b * b)));
+  const double mean = 0.5 * (a + c);
+  const double spread = std::sqrt(0.25 * (a - c) * (a - c) + b * b);
+  return {std::sqrt(std::max(0.0, mean + spread)), std::sqrt(std::max(0.0, mean - spread))};
+}
+
+/*****************************************************************************/
+bool SlamToolbox::isRidge(double major_stddev, double minor_stddev) const
+/*****************************************************************************/
+{
+  return keyframe_ridge_stddev_ > 0.0 && major_stddev > keyframe_ridge_stddev_ &&
+         (keyframe_ridge_ratio_ <= 0.0 || major_stddev > keyframe_ridge_ratio_ * minor_stddev);
 }
 
 /*****************************************************************************/
@@ -915,8 +927,8 @@ SlamToolbox::MovingAttempt SlamToolbox::correctMovingPose(
   covariance.SetToIdentity();
   attempt.response = mapper->MatchAgainst(range_scan.get(), reference, &covariance);
   attempt.matched = range_scan->GetCorrectedPose();
-  attempt.major_stddev = majorStddev(covariance);
-  if (keyframe_ridge_stddev_ > 0.0 && attempt.major_stddev > keyframe_ridge_stddev_) {
+  std::tie(attempt.major_stddev, attempt.minor_stddev) = positionStddevs(covariance);
+  if (isRidge(attempt.major_stddev, attempt.minor_stddev)) {
     // Placing a keyframe here gives the graph the constraints a correction would not.
     attempt.ridge = true;
     keyframe_ridge_remaining_ = keyframe_ridge_hold_distance_;
@@ -1015,9 +1027,8 @@ LocalizedRangeScan * SlamToolbox::addScan(
   if (processed) {
     keyframe_path_since_fix_ = 0.0;
     // A scan added in a ridge hold that is a ridge itself keeps the hold going.
-    if (keyframe_ridge_remaining_ > 0.0 && keyframe_ridge_stddev_ > 0.0 &&
-      majorStddev(covariance) > keyframe_ridge_stddev_)
-    {
+    const auto [major_stddev, minor_stddev] = positionStddevs(covariance);
+    if (keyframe_ridge_remaining_ > 0.0 && isRidge(major_stddev, minor_stddev)) {
       keyframe_ridge_remaining_ = keyframe_ridge_hold_distance_;
     }
     afw_interfaces::msg::ProfilingSlamScan timing;
