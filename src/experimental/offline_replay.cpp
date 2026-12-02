@@ -241,6 +241,14 @@ public:
     if (keyframe_radius_ > 0.0) {
       RCLCPP_INFO(get_logger(), "offline_replay: keyframe corrections: %zu attempts, %zu accepted",
         keyframe_corrections_, keyframe_corrections_accepted_);
+      if (!moving_stddevs_.empty()) {
+        std::vector<double> s = moving_stddevs_;
+        std::sort(s.begin(), s.end());
+        const auto q = [&s](double p) {return s[static_cast<std::size_t>(p * (s.size() - 1))];};
+        RCLCPP_INFO(get_logger(), "offline_replay: correction match major stddev: p10 %.4f, "
+          "p50 %.4f, p90 %.4f, p99 %.4f, max %.4f m; %zu added as ridge keyframes", q(0.1),
+          q(0.5), q(0.9), q(0.99), s.back(), ridge_keyframes_);
+      }
     }
     // Every pose the robot was given (keyframes as added, corrections as applied or, rejected,
     // the prediction it went on with), in _poses.csv's columns so eval_gt.py reads it.
@@ -326,12 +334,16 @@ protected:
       return;
     }
     if (action == ScanAction::CorrectMoving) {
-      // Rejected, map->odom stays: the robot goes on at the predicted pose.
       const MovingAttempt a = correctMovingPose(laser, scan, pose);
-      track_.emplace_back(stamp_ns, a.accepted ? a.matched : a.predicted);
-      return;
-    }
-    if (action != ScanAction::AddToGraph) {
+      moving_stddevs_.push_back(a.major_stddev);
+      ridge_keyframes_ += a.ridge ? 1 : 0;
+      if (!a.ridge) {
+        // Rejected, map->odom stays: the robot goes on at the predicted pose.
+        track_.emplace_back(stamp_ns, a.accepted ? a.matched : a.predicted);
+        return;
+      }
+      // A ridge: added as a keyframe below.
+    } else if (action != ScanAction::AddToGraph) {
       return;
     }
     if (surface_ && smapper_->getMapper()->GetSequentialScanMatcher()) {
@@ -513,6 +525,9 @@ private:
   std::vector<std::pair<int64_t, StationaryAttempt>> corrections_;
   // Every pose the robot was given, by scan stamp (_track.csv).
   std::vector<std::pair<int64_t, karto::Pose2>> track_;
+  // Each keyframe correction match's major position stddev, and how many were ridges.
+  std::vector<double> moving_stddevs_;
+  std::size_t ridge_keyframes_{0};
 
 public:
   std::unique_ptr<std::ofstream> surface_;

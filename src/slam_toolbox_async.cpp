@@ -66,7 +66,9 @@ void AsynchronousSlamToolbox::laserCallback(
       correctStationaryPose(laser, scan, pose);
       break;
     case ScanAction::CorrectMoving:
-      correctMovingPose(laser, scan, pose);
+      if (correctMovingPose(laser, scan, pose).ridge && !addScan(laser, scan, pose)) {
+        undoScanAcceptance();
+      }
       break;
     case ScanAction::Skip:
       break;

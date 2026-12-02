@@ -168,9 +168,13 @@ protected:
   struct MovingAttempt
   {
     bool accepted{false};
+    // The match is a ridge (keyframe_ridge_stddev): the scan is to be added instead.
+    bool ridge{false};
     karto::Pose2 predicted;  // robot pose in the map frame
     karto::Pose2 matched;
     double response{-1.0};
+    // Standard deviation of the match's position along its least certain axis (m).
+    double major_stddev{0.0};
   };
   MovingAttempt correctMovingPose(
     karto::LaserRangeFinder * laser, const sensor_msgs::msg::LaserScan::ConstSharedPtr & scan,
@@ -235,6 +239,7 @@ protected:
   double keyframe_correction_max_heading_{0.0};
   double keyframe_fallback_distance_{0.0};
   double keyframe_correction_distance_{0.0};
+  double keyframe_ridge_stddev_{0.0};
   // Path since the last correction attempt (keyframe_correction_distance).
   double keyframe_path_since_attempt_{0.0};
   // Path since the last keyframe added or correction accepted, from the odom poses of the

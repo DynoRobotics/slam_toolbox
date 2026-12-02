@@ -336,6 +336,9 @@ void SlamToolbox::setParams()
   keyframe_fallback_distance_ = this->declare_parameter("keyframe_fallback_distance", 1.0);
   // Path between correction attempts in covered places; 0 tries every scan that moved enough.
   keyframe_correction_distance_ = this->declare_parameter("keyframe_correction_distance", 0.0);
+  // A correction match whose position is less certain than this along some axis (m) is a ridge,
+  // e.g. along a corridor: the scan is added as a keyframe instead; 0: never.
+  keyframe_ridge_stddev_ = this->declare_parameter("keyframe_ridge_stddev", 0.0);
 
   double tmp_val = 0.5;
   tmp_val = this->declare_parameter("transform_timeout", tmp_val);
@@ -897,6 +900,16 @@ SlamToolbox::MovingAttempt SlamToolbox::correctMovingPose(
   covariance.SetToIdentity();
   attempt.response = mapper->MatchAgainst(range_scan.get(), reference, &covariance);
   attempt.matched = range_scan->GetCorrectedPose();
+  {
+    const double a = covariance(0, 0), b = covariance(0, 1), c = covariance(1, 1);
+    attempt.major_stddev =
+      std::sqrt(std::max(0.0, 0.5 * (a + c) + std::sqrt(0.25 * (a - c) * (a - c) + b * b)));
+  }
+  if (keyframe_ridge_stddev_ > 0.0 && attempt.major_stddev > keyframe_ridge_stddev_) {
+    // Placing a keyframe here gives the graph the constraints a correction would not.
+    attempt.ridge = true;
+    return attempt;
+  }
   attempt.accepted = attempt.response >= keyframe_correction_min_response_ &&
     attempt.matched.GetPosition().Distance(attempt.predicted.GetPosition()) <=
     keyframe_correction_max_translation_ &&
