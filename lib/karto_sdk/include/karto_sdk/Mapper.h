@@ -1110,6 +1110,13 @@ private:
     const LocalizedRangeScanVector & rCandidates, const Pose2 & rPose, kt_int32u count) const;
   // Adds the path from the previous scan to m_DistanceDriven.
   void UpdateDistanceDriven(LocalizedRangeScan * pScan);
+  // Links pScan to the scan of rScans nearest its sensor position, unless already linked to it;
+  // rMean is pScan's matched sensor pose. For a scan matched against rScans whose barycenters
+  // may all be beyond LinkScanMaximumDistance of its own. Returns whether there is a link now.
+  kt_bool LinkNearestBySensorPose(
+    const LocalizedRangeScanVector & rScans, LocalizedRangeScan * pScan, const Pose2 & rMean,
+    const Matrix3 & rCovariance);
+  kt_bool HasEdges(LocalizedRangeScan * pScan);
 
   /**
    * Link the chain of scans to the given scan by finding the closest scan in the chain to the given scan

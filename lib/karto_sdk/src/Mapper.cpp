@@ -2140,6 +2140,10 @@ void MapperGraph::AddEdges(LocalizedRangeScan * pScan, const Matrix3 & rCovarian
   MapperSensorManager * pSensorManager = m_pMapper->m_pMapperSensorManager;
 
   const Name rSensorName = pScan->GetSensorName();
+  // Keyframe corrections replaced the running scans since the last scan added
+  // (Mapper::SetRunningScans).
+  const kt_bool runningScansReplaced = m_pMapper->m_RunningScansReplaced;
+  m_pMapper->m_RunningScansReplaced = false;
 
 
   // link to previous scan
@@ -2152,10 +2156,9 @@ void MapperGraph::AddEdges(LocalizedRangeScan * pScan, const Matrix3 & rCovarian
     }
     // Not after keyframe corrections replaced the running scans (SetRunningScans): the previous
     // scan may be far back, and an edge to it would claim a match that was never made.
-    if (!m_pMapper->m_RunningScansReplaced) {
+    if (!runningScansReplaced) {
       LinkScans(pPrevScan, pScan, pScan->GetSensorPose(), rCovariance);
     }
-    m_pMapper->m_RunningScansReplaced = false;
   }
 
   Pose2Vector means;
@@ -2203,10 +2206,25 @@ void MapperGraph::AddEdges(LocalizedRangeScan * pScan, const Matrix3 & rCovarian
       m_pMapper->m_pSequentialScanMatcher->GetLastMatch();
     covariances.push_back(rMatch.valid && rMatch.prior ? rMatch.poseCovariance : rCovariance);
     LinkChainToScan(pSensorManager->GetRunningScans(rSensorName), pScan, scanPose, rCovariance);
+    // The running scans came from a keyframe correction, chosen by sensor position: after a
+    // turn their barycenters may all be beyond LinkScanMaximumDistance of this scan's, and
+    // LinkChainToScan links nothing. The scan was matched against them, so link the nearest.
+    if (runningScansReplaced) {
+      LinkNearestBySensorPose(
+        pSensorManager->GetRunningScans(rSensorName), pScan, scanPose, rCovariance);
+    }
   }
 
   // link to other near chains (chains that include new scan are invalid)
   LinkNearChains(pScan, means, covariances);
+
+  // Never leave a scan unconnected: a graph in pieces has no defined relation between them, and
+  // the scans after this one would form a piece of their own. It was matched against the
+  // running scans; link the nearest of them.
+  if (pSensorManager->GetLastScan(rSensorName) != NULL && !HasEdges(pScan)) {
+    LinkNearestBySensorPose(
+      pSensorManager->GetRunningScans(rSensorName), pScan, pScan->GetSensorPose(), rCovariance);
+  }
 
   if (!means.empty()) {
     pScan->SetSensorPose(ComputeWeightedMean(means, covariances));
@@ -2772,6 +2790,38 @@ void MapperGraph::LinkNearChains(
       LinkChainToScan(*iter, pScan, mean, covariance);
     }
   }
+}
+
+kt_bool MapperGraph::HasEdges(LocalizedRangeScan * pScan)
+{
+  const auto vertex = m_Vertices[pScan->GetSensorName()].find(pScan->GetStateId());
+  return vertex != m_Vertices[pScan->GetSensorName()].end() && vertex->second != NULL &&
+         !vertex->second->GetEdges().empty();
+}
+
+kt_bool MapperGraph::LinkNearestBySensorPose(
+  const LocalizedRangeScanVector & rScans, LocalizedRangeScan * pScan, const Pose2 & rMean,
+  const Matrix3 & rCovariance)
+{
+  const Vector2<kt_double> position = pScan->GetSensorPose().GetPosition();
+  LocalizedRangeScan * pNearest = NULL;
+  kt_double nearestSquared = std::numeric_limits<kt_double>::max();
+  for (LocalizedRangeScan * pCandidate : rScans) {
+    if (pCandidate == NULL || pCandidate == pScan) {
+      continue;
+    }
+    const kt_double squared = position.SquaredDistance(pCandidate->GetSensorPose().GetPosition());
+    if (squared < nearestSquared) {
+      nearestSquared = squared;
+      pNearest = pCandidate;
+    }
+  }
+  if (pNearest == NULL) {
+    return HasEdges(pScan);
+  }
+  // LinkScans keeps an existing edge between the two as it is.
+  LinkScans(pNearest, pScan, rMean, rCovariance);
+  return true;
 }
 
 void MapperGraph::UpdateDistanceDriven(LocalizedRangeScan * pScan)
