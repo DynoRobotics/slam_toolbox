@@ -52,6 +52,7 @@
 #include <stdexcept>
 #include <shared_mutex>
 #include <mutex>
+#include <memory>
 
 #ifdef USE_POCO
 #include <Poco/Mutex.h>
@@ -4293,6 +4294,36 @@ private:
     m_pType->DefineEnumValue(LaserRangeFinder_Hokuyo_URG_04LX, "Hokuyo_URG_04LX");
   }
 
+public:
+  /**
+   * The direction of every beam in the sensor frame, (cos, sin) of
+   * minimum angle + i * angular resolution, rebuilt when the angles change. Shared by every scan
+   * of this sensor, so that computing a scan's points needs no trigonometry per beam.
+   */
+  std::shared_ptr<const std::vector<Vector2<kt_double>>> GetBeamDirections() const
+  {
+    std::lock_guard<std::mutex> lock(m_BeamDirectionsMutex);
+    const kt_double minimumAngle = GetMinimumAngle();
+    const kt_double angularResolution = GetAngularResolution();
+    const kt_int32u count = GetNumberOfRangeReadings();
+    if (!m_pBeamDirections || m_pBeamDirections->size() != count ||
+      m_BeamDirectionsMinimumAngle != minimumAngle ||
+      m_BeamDirectionsResolution != angularResolution)
+    {
+      auto directions = std::make_shared<std::vector<Vector2<kt_double>>>();
+      directions->reserve(count);
+      for (kt_int32u i = 0; i < count; i++) {
+        const kt_double angle = minimumAngle + i * angularResolution;
+        directions->push_back(Vector2<kt_double>(cos(angle), sin(angle)));
+      }
+      m_pBeamDirections = directions;
+      m_BeamDirectionsMinimumAngle = minimumAngle;
+      m_BeamDirectionsResolution = angularResolution;
+    }
+    return m_pBeamDirections;
+  }
+
+private:
   /**
    * Set the number of range readings based on the minimum and
    * maximum angles of the sensor and the angular resolution
@@ -4313,6 +4344,12 @@ private:
 private:
   LaserRangeFinder(const LaserRangeFinder &);
   const LaserRangeFinder & operator=(const LaserRangeFinder &);
+
+  // GetBeamDirections' cache and the angles it was built for; not serialized.
+  mutable std::mutex m_BeamDirectionsMutex;
+  mutable std::shared_ptr<const std::vector<Vector2<kt_double>>> m_pBeamDirections;
+  mutable kt_double m_BeamDirectionsMinimumAngle = 0.0;
+  mutable kt_double m_BeamDirectionsResolution = 0.0;
 
 private:
   // sensor m_Parameters
@@ -5480,6 +5517,7 @@ public:
     m_CorrectedPose = rPose;
 
     m_IsDirty = true;
+    m_IsBarycenterDirty = true;
   }
 
   /**
@@ -5499,11 +5537,14 @@ public:
   inline const Pose2 & GetBarycenterPose() const
   {
     std::shared_lock<std::shared_mutex> lock(m_Lock);
-    if (m_IsDirty) {
-      // throw away constness and do an update!
+    if (m_IsBarycenterDirty) {
+      // Only the barycenter, not the points: it moves rigidly with the scan, so once known in
+      // the sensor frame this takes constant time. Searches read it for many scans.
       lock.unlock();
       std::unique_lock<std::shared_mutex> uniqueLock(m_Lock);
-      const_cast<LocalizedRangeScan *>(this)->Update();
+      if (m_IsBarycenterDirty) {
+        const_cast<LocalizedRangeScan *>(this)->UpdateBarycenter();
+      }
     }
 
     return m_BarycenterPose;
@@ -5512,6 +5553,7 @@ public:
   inline void SetBarycenterPose(Pose2 & bcenter)
   {
     m_BarycenterPose = bcenter;
+    m_IsBarycenterDirty = false;
   }
 
   /**
@@ -5521,14 +5563,7 @@ public:
    */
   inline Pose2 GetReferencePose(kt_bool useBarycenter) const
   {
-    std::shared_lock<std::shared_mutex> lock(m_Lock);
-    if (m_IsDirty) {
-      // throw away constness and do an update!
-      lock.unlock();
-      std::unique_lock<std::shared_mutex> uniqueLock(m_Lock);
-      const_cast<LocalizedRangeScan *>(this)->Update();
-    }
-
+    // Neither needs the points.
     return useBarycenter ? GetBarycenterPose() : GetSensorPose();
   }
 
@@ -5544,6 +5579,9 @@ public:
   inline void SetIsDirty(kt_bool & rIsDirty)
   {
     m_IsDirty = rIsDirty;
+    if (rIsDirty) {
+      m_IsBarycenterDirty = true;
+    }
   }
 
   /**
@@ -5698,51 +5736,46 @@ private:
       m_ReflectorPoints.clear();
       m_ReflectorPointWeights.clear();
 
-      kt_double rangeThreshold = pLaserRangeFinder->GetRangeThreshold();
-      kt_double minimumAngle = pLaserRangeFinder->GetMinimumAngle();
-      kt_double angularResolution = pLaserRangeFinder->GetAngularResolution();
-      Pose2 scanPose = GetSensorPose();
+      const kt_double rangeThreshold = pLaserRangeFinder->GetRangeThreshold();
+      const kt_double minimumRange = pLaserRangeFinder->GetMinimumRange();
+      const kt_int32u count = pLaserRangeFinder->GetNumberOfRangeReadings();
+      const Pose2 scanPose = GetSensorPose();
+      // Each beam's direction in the world is the sensor's shared beam direction rotated by
+      // the sensor heading: two trigonometric calls per scan instead of two per beam.
+      const auto directions = pLaserRangeFinder->GetBeamDirections();
+      const kt_double cosHeading = cos(scanPose.GetHeading());
+      const kt_double sinHeading = sin(scanPose.GetHeading());
 
-      // compute point readings
-      Vector2<kt_double> rangePointsSum;
-      kt_int32u beamNum = 0;
-      for (kt_int32u i = 0; i < pLaserRangeFinder->GetNumberOfRangeReadings(); i++, beamNum++) {
-        kt_double rangeReading = GetRangeReadings()[i];
-        if (!math::InRange(rangeReading, pLaserRangeFinder->GetMinimumRange(), rangeThreshold)) {
-          kt_double angle = scanPose.GetHeading() + minimumAngle + beamNum * angularResolution;
-
-          Vector2<kt_double> point;
-          point.SetX(scanPose.GetX() + (rangeReading * cos(angle)));
-          point.SetY(scanPose.GetY() + (rangeReading * sin(angle)));
-
-          m_UnfilteredPointReadings.push_back(point);
+      // compute point readings, and the filtered ones' barycenter in the sensor frame
+      kt_double localX = 0.0, localY = 0.0;
+      kt_int32u localCount = 0;
+      m_UnfilteredPointReadings.reserve(count);
+      for (kt_int32u i = 0; i < count; i++) {
+        const kt_double rangeReading = GetRangeReadings()[i];
+        const Vector2<kt_double> & direction = (*directions)[i];
+        const kt_double x = rangeReading * direction.GetX();
+        const kt_double y = rangeReading * direction.GetY();
+        const Vector2<kt_double> point(
+          scanPose.GetX() + cosHeading * x - sinHeading * y,
+          scanPose.GetY() + sinHeading * x + cosHeading * y);
+        m_UnfilteredPointReadings.push_back(point);
+        if (!math::InRange(rangeReading, minimumRange, rangeThreshold)) {
           continue;
         }
 
-        kt_double angle = scanPose.GetHeading() + minimumAngle + beamNum * angularResolution;
-
-        Vector2<kt_double> point;
-        point.SetX(scanPose.GetX() + (rangeReading * cos(angle)));
-        point.SetY(scanPose.GetY() + (rangeReading * sin(angle)));
-
         m_PointReadings.push_back(point);
-        m_UnfilteredPointReadings.push_back(point);
         if (i < m_ReflectorWeights.size() && m_ReflectorWeights[i] > 0.0) {
           m_ReflectorPoints.push_back(point);
           m_ReflectorPointWeights.push_back(m_ReflectorWeights[i]);
         }
-
-        rangePointsSum += point;
+        localX += x;
+        localY += y;
+        localCount++;
       }
-
-      // compute barycenter
-      kt_double nPoints = static_cast<kt_double>(m_PointReadings.size());
-      if (nPoints != 0.0) {
-        Vector2<kt_double> averagePosition = Vector2<kt_double>(rangePointsSum / nPoints);
-        m_BarycenterPose = Pose2(averagePosition, 0.0);
-      } else {
-        m_BarycenterPose = scanPose;
-      }
+      m_LocalBarycenter = LocalBarycenter{localCount ? localX / localCount : 0.0,
+        localCount ? localY / localCount : 0.0, localCount,
+        BarycenterKey(pLaserRangeFinder)};
+      SetBarycenterFromLocal(scanPose);
 
       // calculate bounding box of scan
       m_BoundingBox = BoundingBox2();
@@ -5754,6 +5787,89 @@ private:
     }
 
     m_IsDirty = false;
+    m_IsBarycenterDirty = false;
+  }
+
+  /**
+   * Updates only the barycenter: the filtered points' barycenter in the sensor frame, computed
+   * once from the readings, placed at the sensor pose. Equal to the mean of the filtered world
+   * points Update computes.
+   */
+  virtual void UpdateBarycenter()
+  {
+    LaserRangeFinder * pLaserRangeFinder = GetLaserRangeFinder();
+    if (pLaserRangeFinder != NULL) {
+      const BarycenterKey key(pLaserRangeFinder);
+      if (!(m_LocalBarycenter.key == key)) {
+        const auto directions = pLaserRangeFinder->GetBeamDirections();
+        kt_double localX = 0.0, localY = 0.0;
+        kt_int32u localCount = 0;
+        for (kt_int32u i = 0; i < key.count; i++) {
+          const kt_double rangeReading = GetRangeReadings()[i];
+          if (math::InRange(rangeReading, key.minimumRange, key.rangeThreshold)) {
+            localX += rangeReading * (*directions)[i].GetX();
+            localY += rangeReading * (*directions)[i].GetY();
+            localCount++;
+          }
+        }
+        m_LocalBarycenter = LocalBarycenter{localCount ? localX / localCount : 0.0,
+          localCount ? localY / localCount : 0.0, localCount, key};
+      }
+      SetBarycenterFromLocal(GetSensorPose());
+    }
+    m_IsBarycenterDirty = false;
+  }
+
+  /**
+   * The sensor parameters a local barycenter was computed with; with the readings, which never
+   * change, all it depends on.
+   */
+  struct BarycenterKey
+  {
+    BarycenterKey() = default;
+    explicit BarycenterKey(const LaserRangeFinder * pLaserRangeFinder)
+    : minimumAngle(pLaserRangeFinder->GetMinimumAngle()),
+      angularResolution(pLaserRangeFinder->GetAngularResolution()),
+      minimumRange(pLaserRangeFinder->GetMinimumRange()),
+      rangeThreshold(pLaserRangeFinder->GetRangeThreshold()),
+      count(pLaserRangeFinder->GetNumberOfRangeReadings()),
+      valid(true)
+    {
+    }
+    bool operator==(const BarycenterKey & rOther) const
+    {
+      return valid && rOther.valid && minimumAngle == rOther.minimumAngle &&
+             angularResolution == rOther.angularResolution &&
+             minimumRange == rOther.minimumRange && rangeThreshold == rOther.rangeThreshold &&
+             count == rOther.count;
+    }
+    kt_double minimumAngle = 0.0;
+    kt_double angularResolution = 0.0;
+    kt_double minimumRange = 0.0;
+    kt_double rangeThreshold = 0.0;
+    kt_int32u count = 0;
+    bool valid = false;
+  };
+
+  struct LocalBarycenter
+  {
+    kt_double x = 0.0;
+    kt_double y = 0.0;
+    kt_int32u count = 0;
+    BarycenterKey key;
+  };
+
+  void SetBarycenterFromLocal(const Pose2 & rScanPose)
+  {
+    if (m_LocalBarycenter.count == 0) {
+      m_BarycenterPose = rScanPose;
+      return;
+    }
+    const kt_double c = cos(rScanPose.GetHeading());
+    const kt_double s = sin(rScanPose.GetHeading());
+    m_BarycenterPose = Pose2(
+      rScanPose.GetX() + c * m_LocalBarycenter.x - s * m_LocalBarycenter.y,
+      rScanPose.GetY() + s * m_LocalBarycenter.x + c * m_LocalBarycenter.y, 0.0);
   }
 
   /**
@@ -5819,6 +5935,20 @@ protected:
    * Internal flag used to update point readings, barycenter and bounding box
    */
   kt_bool m_IsDirty;
+
+  /**
+   * The barycenter needs updating (UpdateBarycenter); set with m_IsDirty, cleared by either
+   * update. Not serialized: a loaded scan recomputes it.
+   */
+  kt_bool m_IsBarycenterDirty = true;
+
+private:
+  /**
+   * The filtered points' barycenter in the sensor frame (UpdateBarycenter). Not serialized.
+   */
+  LocalBarycenter m_LocalBarycenter;
+
+protected:
 
   /**
    * Reflector weight per range reading (empty: no reflector data)
@@ -5923,6 +6053,15 @@ private:
     }
 
     m_IsDirty = false;
+    m_IsBarycenterDirty = false;
+  }
+
+  /**
+   * The precomputed points are not the readings: the barycenter comes from the full update.
+   */
+  void UpdateBarycenter()
+  {
+    Update();
   }
 
 private:
