@@ -362,7 +362,7 @@ protected:
       ridge_keyframes_ += a.ridge ? 1 : 0;
       if (!a.ridge) {
         // Rejected, map->odom stays: the robot goes on at the predicted pose.
-        track_.emplace_back(stamp_ns, a.accepted ? a.matched : a.predicted);
+        track_.emplace_back(stamp_ns, a.accepted ? a.applied : a.predicted);
         return;
       }
       // A ridge: added as a keyframe below.

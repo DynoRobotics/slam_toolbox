@@ -30,6 +30,9 @@
 #include <fstream>
 #include <optional>
 
+#include <Eigen/Core>
+#include <Eigen/LU>
+
 #include "rclcpp/rclcpp.hpp"
 #include "message_filters/subscriber.h"
 #include "tf2_ros/transform_broadcaster.h"
@@ -173,6 +176,9 @@ protected:
     bool ridge{false};
     karto::Pose2 predicted;  // robot pose in the map frame
     karto::Pose2 matched;
+    // The pose applied if accepted: the match, or with keyframe_correction_fusion the match and
+    // the prediction weighted by their uncertainties.
+    karto::Pose2 applied;
     double response{-1.0};
     // Standard deviation of the match's position along its least and most certain axes (m).
     double major_stddev{0.0};
@@ -243,6 +249,13 @@ protected:
   double keyframe_fallback_distance_{0.0};
   double keyframe_correction_distance_{0.0};
   double keyframe_ridge_stddev_{0.0};
+  // Fused corrections (keyframe_correction_fusion): the robot pose's uncertainty at the last
+  // keyframe added or correction applied, grown by keyframe_fusion_stddev_* per sqrt(m) driven.
+  bool keyframe_correction_fusion_{false};
+  double keyframe_fusion_stddev_xy_{0.0};
+  double keyframe_fusion_stddev_yaw_{0.0};
+  double keyframe_correction_gate_chi2_{0.0};
+  Eigen::Matrix3d keyframe_fix_covariance_{Eigen::Matrix3d::Identity() * 1e-4};
   // Why the next scan added is added (ProfilingSlamScan::REASON_*), set by classifyScan and
   // correctMovingPose.
   uint8_t keyframe_add_reason_{afw_interfaces::msg::ProfilingSlamScan::REASON_DENSE};
