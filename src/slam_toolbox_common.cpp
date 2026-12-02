@@ -324,6 +324,17 @@ void SlamToolbox::setParams()
   stationary.min_response = this->declare_parameter("stationary_correction_min_response", 0.05);
   stationary_ = std::make_unique<StationaryCorrection>(stationary);
 
+  // Keyframes (keyframeCovered): 0 adds every scan that moved enough, as before.
+  keyframe_radius_ = this->declare_parameter("keyframe_radius", 0.0);
+  keyframe_heading_ = this->declare_parameter("keyframe_heading", 0.785);
+  keyframe_correction_min_response_ =
+    this->declare_parameter("keyframe_correction_min_response", 0.3);
+  keyframe_correction_max_translation_ =
+    this->declare_parameter("keyframe_correction_max_translation", 0.1);
+  keyframe_correction_max_heading_ =
+    this->declare_parameter("keyframe_correction_max_heading", 0.035);
+  keyframe_fallback_distance_ = this->declare_parameter("keyframe_fallback_distance", 1.0);
+
   double tmp_val = 0.5;
   tmp_val = this->declare_parameter("transform_timeout", tmp_val);
   transform_timeout_ = rclcpp::Duration::from_seconds(tmp_val);
@@ -796,7 +807,107 @@ SlamToolbox::ScanAction SlamToolbox::classifyScan(
   last_scan_pose_ = sensor_pose;
   last_scan_time_ = scan->header.stamp;
 
+  if (keyframe_radius_ > 0.0 && odom_pose) {
+    if (keyframe_last_candidate_) {
+      keyframe_path_since_fix_ +=
+        odom_pose->GetPosition().Distance(keyframe_last_candidate_->GetPosition());
+    }
+    keyframe_last_candidate_ = *odom_pose;
+    if (keyframe_path_since_fix_ < keyframe_fallback_distance_ && keyframeCovered(sensor_pose)) {
+      return ScanAction::CorrectMoving;
+    }
+  }
   return ScanAction::AddToGraph;
+}
+
+/*****************************************************************************/
+bool SlamToolbox::keyframeCovered(const Pose2 & sensor_pose)
+/*****************************************************************************/
+{
+  // Where the scan is in the map frame, from the current map->odom.
+  Pose2 predicted;
+  {
+    boost::mutex::scoped_lock l(map_to_odom_mutex_);
+    predicted = smapper_->toKartoPose(map_to_odom_ * smapper_->toTfPose(sensor_pose));
+  }
+  boost::mutex::scoped_lock lock(smapper_mutex_);
+  const double max_squared = keyframe_radius_ * keyframe_radius_;
+  for (const LocalizedRangeScan * keyframe : smapper_->getMapper()->GetAllProcessedScans()) {
+    if (keyframe == nullptr) {
+      continue;
+    }
+    const Pose2 pose = keyframe->GetSensorPose();
+    if (pose.GetPosition().SquaredDistance(predicted.GetPosition()) <= max_squared &&
+      std::abs(karto::math::NormalizeAngle(pose.GetHeading() - predicted.GetHeading())) <=
+      keyframe_heading_)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+/*****************************************************************************/
+SlamToolbox::MovingAttempt SlamToolbox::correctMovingPose(
+  LaserRangeFinder * laser, const sensor_msgs::msg::LaserScan::ConstSharedPtr & scan,
+  Pose2 & odom_pose)
+/*****************************************************************************/
+{
+  MovingAttempt attempt;
+  std::unique_ptr<LocalizedRangeScan> range_scan(getLocalizedRangeScan(laser, scan, odom_pose));
+  boost::mutex::scoped_lock lock(smapper_mutex_);
+  karto::Mapper * mapper = smapper_->getMapper();
+  ++keyframe_corrections_;
+  attempt.predicted = mapper->PredictCorrectedPose(range_scan.get());
+  range_scan->SetCorrectedPose(attempt.predicted);
+
+  // The reference: the nearest graph scans, as many as the running buffer holds, within its
+  // distance.
+  const Pose2 sensor = range_scan->GetSensorPose();
+  const double max_squared = std::pow(mapper->getParamScanBufferMaximumScanDistance(), 2);
+  std::vector<std::pair<double, LocalizedRangeScan *>> near;
+  for (LocalizedRangeScan * keyframe : mapper->GetAllProcessedScans()) {
+    if (keyframe == nullptr) {
+      continue;
+    }
+    const double squared =
+      keyframe->GetSensorPose().GetPosition().SquaredDistance(sensor.GetPosition());
+    if (squared <= max_squared) {
+      near.emplace_back(squared, keyframe);
+    }
+  }
+  const std::size_t count =
+    std::min(near.size(), static_cast<std::size_t>(mapper->getParamScanBufferSize()));
+  std::partial_sort(near.begin(), near.begin() + count, near.end(),
+    [](const auto & a, const auto & b) {return a.first < b.first;});
+  LocalizedRangeScanVector reference;
+  for (std::size_t i = 0; i < count; ++i) {
+    reference.push_back(near[i].second);
+  }
+
+  Matrix3 covariance;
+  covariance.SetToIdentity();
+  attempt.response = mapper->MatchAgainst(range_scan.get(), reference, &covariance);
+  attempt.matched = range_scan->GetCorrectedPose();
+  attempt.accepted = attempt.response >= keyframe_correction_min_response_ &&
+    attempt.matched.GetPosition().Distance(attempt.predicted.GetPosition()) <=
+    keyframe_correction_max_translation_ &&
+    std::abs(karto::math::NormalizeAngle(
+      attempt.matched.GetHeading() - attempt.predicted.GetHeading())) <=
+    keyframe_correction_max_heading_;
+  if (!attempt.accepted) {
+    return attempt;
+  }
+  ++keyframe_corrections_accepted_;
+  keyframe_path_since_fix_ = 0.0;
+  mapper->SetPredictionAnchor(range_scan->GetSensorName(), range_scan->GetOdometricPose(),
+    attempt.matched);
+  // The next keyframe is matched and linked against these, not the last scans added, which may
+  // be far back by now.
+  mapper->SetRunningScans(range_scan->GetSensorName(), reference);
+  setTransformFromPoses(attempt.matched, odom_pose, scan->header.stamp, false);
+  publishPose(attempt.matched, covariance, scan->header.stamp);
+  return attempt;
 }
 
 /*****************************************************************************/
@@ -869,6 +980,7 @@ LocalizedRangeScan * SlamToolbox::addScan(
   // if successfully processed, create odom to map transformation
   // and add our scan to storage
   if (processed) {
+    keyframe_path_since_fix_ = 0.0;
     afw_interfaces::msg::ProfilingSlamScan timing;
     timing.header.stamp = wallStamp();
     timing.scan_stamp = scan->header.stamp;

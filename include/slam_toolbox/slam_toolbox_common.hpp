@@ -133,7 +133,9 @@ protected:
   // What to do with a scan: add it to the graph, only correct map->odom with it (stationary
   // correction, StationaryCorrection), or nothing. odom_pose is the robot's odom pose; without
   // it, or with stationary_correction off, this is shouldProcessScan: add or skip.
-  enum class ScanAction {Skip, AddToGraph, CorrectOnly};
+  // CorrectMoving: keyframes (keyframe_radius) cover this place, so the scan only corrects
+  // map->odom (correctMovingPose) instead of being added.
+  enum class ScanAction {Skip, AddToGraph, CorrectOnly, CorrectMoving};
   ScanAction classifyScan(
     const sensor_msgs::msg::LaserScan::ConstSharedPtr & scan,
     const karto::Pose2 & sensor_pose, const std::optional<karto::Pose2> & odom_pose);
@@ -153,6 +155,24 @@ protected:
     double response{-1.0};
   };
   StationaryAttempt correctStationaryPose(
+    karto::LaserRangeFinder * laser, const sensor_msgs::msg::LaserScan::ConstSharedPtr & scan,
+    karto::Pose2 & odom_pose);
+
+  // Keyframes (keyframe_radius > 0): a scan that moved enough to be added is added only where
+  // no graph scan lies within keyframe_radius and keyframe_heading of its predicted pose, so the
+  // graph grows with the area covered, not with the path. Elsewhere it is matched against the
+  // nearest graph scans and, if the match passes the gate, corrects map->odom
+  // (correctMovingPose). With no correction accepted for keyframe_fallback_distance of path,
+  // the scan is added after all.
+  bool keyframeCovered(const karto::Pose2 & sensor_pose);
+  struct MovingAttempt
+  {
+    bool accepted{false};
+    karto::Pose2 predicted;  // robot pose in the map frame
+    karto::Pose2 matched;
+    double response{-1.0};
+  };
+  MovingAttempt correctMovingPose(
     karto::LaserRangeFinder * laser, const sensor_msgs::msg::LaserScan::ConstSharedPtr & scan,
     karto::Pose2 & odom_pose);
   void publishPose(
@@ -206,6 +226,20 @@ protected:
   bool first_measurement_, enable_interactive_mode_;
 
   std::unique_ptr<StationaryCorrection> stationary_;
+
+  // Keyframes (keyframeCovered, correctMovingPose).
+  double keyframe_radius_{0.0};
+  double keyframe_heading_{0.0};
+  double keyframe_correction_min_response_{0.0};
+  double keyframe_correction_max_translation_{0.0};
+  double keyframe_correction_max_heading_{0.0};
+  double keyframe_fallback_distance_{0.0};
+  // Path since the last keyframe added or correction accepted, from the odom poses of the
+  // scans classifyScan passed, and the last of those.
+  double keyframe_path_since_fix_{0.0};
+  std::optional<karto::Pose2> keyframe_last_candidate_;
+  std::size_t keyframe_corrections_{0};
+  std::size_t keyframe_corrections_accepted_{0};
 
   // shouldProcessScan bookkeeping (last *sensor* pose/time passed to it)
   karto::Pose2 last_scan_pose_;

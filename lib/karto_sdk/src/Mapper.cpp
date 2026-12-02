@@ -2150,7 +2150,12 @@ void MapperGraph::AddEdges(LocalizedRangeScan * pScan, const Matrix3 & rCovarian
     if (!pPrevScan) {
       return;
     }
-    LinkScans(pPrevScan, pScan, pScan->GetSensorPose(), rCovariance);
+    // Not after keyframe corrections replaced the running scans (SetRunningScans): the previous
+    // scan may be far back, and an edge to it would claim a match that was never made.
+    if (!m_pMapper->m_RunningScansReplaced) {
+      LinkScans(pPrevScan, pScan, pScan->GetSensorPose(), rCovariance);
+    }
+    m_pMapper->m_RunningScansReplaced = false;
   }
 
   Pose2Vector means;
@@ -4908,6 +4913,38 @@ kt_double Mapper::MatchOnly(LocalizedRangeScan * pScan, Matrix3 * covariance)
     *covariance = cov;
   }
   return response;
+}
+
+kt_double Mapper::MatchAgainst(
+  LocalizedRangeScan * pScan, const LocalizedRangeScanVector & rScans, Matrix3 * covariance)
+{
+  if (pScan == NULL || rScans.empty() || !m_Initialized || !m_pUseScanMatching->GetValue()) {
+    return -1.0;
+  }
+  LaserRangeFinder * pLaserRangeFinder = pScan->GetLaserRangeFinder();
+  if (pLaserRangeFinder == NULL || pLaserRangeFinder->Validate(pScan) == false) {
+    return -1.0;
+  }
+  pScan->SetCorrectedPose(PredictCorrectedPose(pScan));
+  Pose2 bestPose;
+  Matrix3 cov;
+  cov.SetToIdentity();
+  const kt_double response = m_pSequentialScanMatcher->MatchScan(pScan, rScans, bestPose, cov);
+  pScan->SetSensorPose(bestPose);
+  if (covariance) {
+    *covariance = cov;
+  }
+  return response;
+}
+
+void Mapper::SetRunningScans(const Name & rSensorName, const LocalizedRangeScanVector & rScans)
+{
+  if (m_pMapperSensorManager == NULL) {
+    return;
+  }
+  LocalizedRangeScanVector & rRunning = m_pMapperSensorManager->GetRunningScans(rSensorName);
+  rRunning = rScans;
+  m_RunningScansReplaced = true;
 }
 
 void Mapper::SetPredictionAnchor(

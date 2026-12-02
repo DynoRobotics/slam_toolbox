@@ -238,6 +238,22 @@ public:
       RCLCPP_INFO(get_logger(), "offline_replay: stationary corrections: %zu attempts, %zu accepted",
         corrections_.size(), corrections_accepted);
     }
+    if (keyframe_radius_ > 0.0) {
+      RCLCPP_INFO(get_logger(), "offline_replay: keyframe corrections: %zu attempts, %zu accepted",
+        keyframe_corrections_, keyframe_corrections_accepted_);
+    }
+    // Every pose the robot was given (keyframes as added, corrections as applied or, rejected,
+    // the prediction it went on with), in _poses.csv's columns so eval_gt.py reads it.
+    {
+      FILE * f = std::fopen((out_prefix + "_track.csv").c_str(), "w");
+      std::fprintf(f, "id,stamp_ns,online_x,online_y,online_yaw,final_x,final_y,final_yaw\n");
+      std::size_t id = 0;
+      for (const auto & [stamp, p] : track_) {
+        std::fprintf(f, "%zu,%ld,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n", id++, stamp, p.GetX(), p.GetY(),
+          p.GetHeading(), p.GetX(), p.GetY(), p.GetHeading());
+      }
+      std::fclose(f);
+    }
     writeGated(out_prefix + "_gated.csv");
     const auto & loops = smapper_->getMapper()->GetGraph()->GetLoopClosureStats();
     RCLCPP_INFO(get_logger(),
@@ -302,9 +318,17 @@ protected:
     }
     const karto::Pose2 sensor_pose = karto::Transform(pose).TransformPose(laser->GetOffsetPose());
     const ScanAction action = classifyScan(scan, sensor_pose, pose);
+    const int64_t stamp_ns = rclcpp::Time(scan->header.stamp).nanoseconds();
     if (action == ScanAction::CorrectOnly) {
-      corrections_.push_back(
-        {rclcpp::Time(scan->header.stamp).nanoseconds(), correctStationaryPose(laser, scan, pose)});
+      corrections_.push_back({stamp_ns, correctStationaryPose(laser, scan, pose)});
+      const StationaryAttempt & a = corrections_.back().second;
+      track_.emplace_back(stamp_ns, a.verdict.accepted ? a.matched : a.predicted);
+      return;
+    }
+    if (action == ScanAction::CorrectMoving) {
+      // Rejected, map->odom stays: the robot goes on at the predicted pose.
+      const MovingAttempt a = correctMovingPose(laser, scan, pose);
+      track_.emplace_back(stamp_ns, a.accepted ? a.matched : a.predicted);
       return;
     }
     if (action != ScanAction::AddToGraph) {
@@ -323,6 +347,7 @@ protected:
       undoScanAcceptance();
     }
     if (range_scan) {
+      track_.emplace_back(stamp_ns, range_scan->GetCorrectedPose());
       const karto::ScanMatcher * matcher = smapper_->getMapper()->GetSequentialScanMatcher();
       online_[range_scan->GetUniqueId()] =
         {rclcpp::Time(scan->header.stamp).nanoseconds(), range_scan->GetCorrectedPose(),
@@ -486,6 +511,8 @@ private:
   std::map<int, Online> online_;
   // Stationary correction attempts (stationary_correction), with their scan stamps.
   std::vector<std::pair<int64_t, StationaryAttempt>> corrections_;
+  // Every pose the robot was given, by scan stamp (_track.csv).
+  std::vector<std::pair<int64_t, karto::Pose2>> track_;
 
 public:
   std::unique_ptr<std::ofstream> surface_;

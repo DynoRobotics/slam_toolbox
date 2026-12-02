@@ -2612,6 +2612,21 @@ public:
   kt_double MatchOnly(LocalizedRangeScan * pScan, Matrix3 * covariance = nullptr);
 
   /**
+   * As MatchOnly, but against rScans instead of the running scans: for slam_toolbox's keyframe
+   * corrections, which match against the nearest scans of the graph wherever they are.
+   */
+  kt_double MatchAgainst(
+    LocalizedRangeScan * pScan, const LocalizedRangeScanVector & rScans,
+    Matrix3 * covariance = nullptr);
+
+  /**
+   * Replaces the running scans of a sensor, the reference the next scan added is matched and
+   * linked against. After keyframe corrections without adding scans, the last scans added may
+   * be far behind; the nearest scans of the graph take their place.
+   */
+  void SetRunningScans(const Name & rSensorName, const LocalizedRangeScanVector & rScans);
+
+  /**
    * Makes new scans of this sensor predict from the pair (odometric, corrected) instead of the
    * last scan, so a correction from MatchOnly carries over to the next scan added. Valid while
    * the last scan is the one it was set on, with the same corrected pose: a new scan, a graph
@@ -2809,6 +2824,9 @@ protected:
     Pose2 corrected;
   };
   std::map<std::string, PredictionAnchor> m_PredictionAnchors;
+  // SetRunningScans replaced the running scans since the last scan was added: the next one is
+  // not linked to the previous scan (MapperGraph::AddEdges). Not serialized.
+  kt_bool m_RunningScansReplaced = false;
 
   // setParamSequentialHeadingGate
   struct SequentialHeadingGate
