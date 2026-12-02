@@ -3336,7 +3336,10 @@ void MapperGraph::CorrectPoses()
       if (scan == NULL) {
         continue;
       }
-      scan->SetCorrectedPoseAndUpdate(iter->second);
+      // Marked dirty only: its points are recomputed when next read. Recomputing every scan
+      // here was wasted with extrinsic estimation on, as ApplySensorOffsetCorrections below
+      // marks every scan dirty again, and grew with the graph on every solve.
+      scan->SetCorrectedPose(iter->second);
     }
 
     m_pMapper->ApplySensorOffsetCorrections();

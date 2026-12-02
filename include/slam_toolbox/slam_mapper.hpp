@@ -61,7 +61,6 @@ public:
   struct MapSnapshot
   {
     std::vector<MapScan> scans;
-    karto::BoundingBox2 bounds;
     kt_int32u min_pass_through = 0;
     double occupancy_threshold = 0.0;
     // generation() when taken: a snapshot from before a reset is of a map that is gone.
@@ -69,7 +68,8 @@ public:
   };
 
   // Copies the scans' poses (and the readings of scans not seen before). Caller holds the
-  // mutex guarding the mapper; takes milliseconds.
+  // mutex guarding the mapper; takes milliseconds. Reads nothing a dirty scan would recompute
+  // (points, bounding box), so it never recomputes scans under the lock.
   MapSnapshot snapshotMap();
   // Builds the grid getOccupancyGrid would have, from a snapshot alone: no lock needed.
   // nullptr without scans.

@@ -105,7 +105,6 @@ SMapper::MapSnapshot SMapper::snapshotMap()
     snapshot.scans.push_back(MapScan{scan->GetSensorPose(), copy,
         laser->GetMinimumAngle(), laser->GetAngularResolution(), laser->GetMinimumRange(),
         laser->GetMaximumRange(), laser->GetRangeThreshold()});
-    snapshot.bounds.Add(scan->GetBoundingBox());
   }
   map_ranges_ = std::move(ranges);
   return snapshot;
@@ -159,6 +158,32 @@ private:
 };
 }  // namespace
 
+namespace
+{
+// The bounding box of the scans as LocalizedRangeScan::Update computes each one: the sensor
+// position and every reading within [minimum range, range threshold].
+BoundingBox2 snapshotBounds(const SMapper::MapSnapshot & snapshot)
+{
+  BoundingBox2 bounds;
+  for (const SMapper::MapScan & scan : snapshot.scans) {
+    const Vector2<kt_double> position = scan.sensor_pose.GetPosition();
+    bounds.Add(position);
+    const std::vector<float> & ranges = *scan.ranges;
+    for (std::size_t i = 0; i < ranges.size(); ++i) {
+      const kt_double range = ranges[i];
+      if (!math::InRange(range, scan.minimum_range, scan.range_threshold)) {
+        continue;
+      }
+      const kt_double angle = scan.sensor_pose.GetHeading() + scan.minimum_angle +
+        static_cast<kt_double>(i) * scan.angular_resolution;
+      bounds.Add(Vector2<kt_double>(
+          position.GetX() + range * cos(angle), position.GetY() + range * sin(angle)));
+    }
+  }
+  return bounds;
+}
+}  // namespace
+
 /*****************************************************************************/
 karto::OccupancyGrid * SMapper::buildOccupancyGrid(
   const MapSnapshot & snapshot, double resolution)
@@ -168,12 +193,13 @@ karto::OccupancyGrid * SMapper::buildOccupancyGrid(
     return nullptr;
   }
   // As OccupancyGrid::ComputeDimensions.
+  const BoundingBox2 bounds = snapshotBounds(snapshot);
   const kt_double scale = 1.0 / resolution;
-  const Size2<kt_double> size = snapshot.bounds.GetSize();
+  const Size2<kt_double> size = bounds.GetSize();
   auto * grid = new SnapshotOccupancyGrid(
     static_cast<kt_int32s>(math::Round(size.GetWidth() * scale)),
     static_cast<kt_int32s>(math::Round(size.GetHeight() * scale)),
-    snapshot.bounds.GetMinimum(), resolution);
+    bounds.GetMinimum(), resolution);
   grid->SetMinPassThrough(snapshot.min_pass_through);
   grid->SetOccupancyThreshold(snapshot.occupancy_threshold);
   grid->build(snapshot);
