@@ -2905,7 +2905,8 @@ kt_bool MapperGraph::TryCloseLoopScanSet(LocalizedRangeScan * pScan, const Name 
       candidates.push_back(pCandidate);
     }
   }
-  const kt_int32u minimumSize = m_pMapper->m_pLoopMatchMinimumChainSize->GetValue();
+  // Sparse keyframes rarely have as many scans within reach as a chain needs.
+  const kt_int32u minimumSize = m_pMapper->m_pLoopScanSetMinimumSize->GetValue();
   if (candidates.size() < minimumSize) {
     return false;
   }
@@ -4022,6 +4023,11 @@ void Mapper::InitializeParameters()
     "The fewest earlier scans within LinkScanMaximumDistance worth a near link.",
     3, GetParameterManager());
 
+  m_pLoopScanSetMinimumSize = new Parameter<kt_int32u>(
+    "LoopScanSetMinimumSize",
+    "The fewest scans within LoopSearchMaximumDistance worth a loop closure, with NearScanSets.",
+    10, GetParameterManager());
+
   m_pLoopClosureGateDriftYaw = new Parameter<kt_double>(
     "LoopClosureGateDriftYaw",
     "Assumed heading drift (rad) per metre of path for the closure gate.",
@@ -4289,6 +4295,11 @@ int Mapper::getParamNearScanSetSize()
 int Mapper::getParamNearScanSetMinimumSize()
 {
   return static_cast<int>(m_pNearScanSetMinimumSize->GetValue());
+}
+
+int Mapper::getParamLoopScanSetMinimumSize()
+{
+  return static_cast<int>(m_pLoopScanSetMinimumSize->GetValue());
 }
 
 bool Mapper::getParamLoopClosureMoveScan()
@@ -4661,6 +4672,11 @@ void Mapper::setParamNearScanSetSize(int n)
 void Mapper::setParamNearScanSetMinimumSize(int n)
 {
   m_pNearScanSetMinimumSize->SetValue((kt_int32u)n);
+}
+
+void Mapper::setParamLoopScanSetMinimumSize(int n)
+{
+  m_pLoopScanSetMinimumSize->SetValue((kt_int32u)n);
 }
 
 void Mapper::setParamLoopClosureMoveScan(bool b)

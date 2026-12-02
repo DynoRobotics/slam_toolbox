@@ -234,6 +234,9 @@ protected:
   double keyframe_correction_max_translation_{0.0};
   double keyframe_correction_max_heading_{0.0};
   double keyframe_fallback_distance_{0.0};
+  double keyframe_correction_distance_{0.0};
+  // Path since the last correction attempt (keyframe_correction_distance).
+  double keyframe_path_since_attempt_{0.0};
   // Path since the last keyframe added or correction accepted, from the odom poses of the
   // scans classifyScan passed, and the last of those.
   double keyframe_path_since_fix_{0.0};

@@ -777,6 +777,13 @@ void SMapper::configure(const rclcpp::Node::SharedPtr & node)
   node->get_parameter("near_scan_set_minimum_size", near_scan_set_minimum_size);
   mapper_->setParamNearScanSetMinimumSize(near_scan_set_minimum_size);
 
+  int loop_scan_set_minimum_size = 10;
+  if (!node->has_parameter("loop_scan_set_minimum_size")) {
+    node->declare_parameter("loop_scan_set_minimum_size", loop_scan_set_minimum_size);
+  }
+  node->get_parameter("loop_scan_set_minimum_size", loop_scan_set_minimum_size);
+  mapper_->setParamLoopScanSetMinimumSize(loop_scan_set_minimum_size);
+
   bool loop_closure_move_scan = true;
   if (!node->has_parameter("loop_closure_move_scan")) {
     node->declare_parameter("loop_closure_move_scan", loop_closure_move_scan);

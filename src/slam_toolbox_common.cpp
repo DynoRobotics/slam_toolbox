@@ -334,6 +334,8 @@ void SlamToolbox::setParams()
   keyframe_correction_max_heading_ =
     this->declare_parameter("keyframe_correction_max_heading", 0.035);
   keyframe_fallback_distance_ = this->declare_parameter("keyframe_fallback_distance", 1.0);
+  // Path between correction attempts in covered places; 0 tries every scan that moved enough.
+  keyframe_correction_distance_ = this->declare_parameter("keyframe_correction_distance", 0.0);
 
   double tmp_val = 0.5;
   tmp_val = this->declare_parameter("transform_timeout", tmp_val);
@@ -809,11 +811,17 @@ SlamToolbox::ScanAction SlamToolbox::classifyScan(
 
   if (keyframe_radius_ > 0.0 && odom_pose) {
     if (keyframe_last_candidate_) {
-      keyframe_path_since_fix_ +=
+      const double step =
         odom_pose->GetPosition().Distance(keyframe_last_candidate_->GetPosition());
+      keyframe_path_since_fix_ += step;
+      keyframe_path_since_attempt_ += step;
     }
     keyframe_last_candidate_ = *odom_pose;
     if (keyframe_path_since_fix_ < keyframe_fallback_distance_ && keyframeCovered(sensor_pose)) {
+      if (keyframe_path_since_attempt_ < keyframe_correction_distance_) {
+        return ScanAction::Skip;
+      }
+      keyframe_path_since_attempt_ = 0.0;
       return ScanAction::CorrectMoving;
     }
   }

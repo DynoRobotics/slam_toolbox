@@ -3105,6 +3105,8 @@ protected:
   Parameter<kt_bool> * m_pNearScanSets;
   Parameter<kt_int32u> * m_pNearScanSetSize;
   Parameter<kt_int32u> * m_pNearScanSetMinimumSize;
+  // The fewest scans a loop closure against a near scan set needs (TryCloseLoopScanSet).
+  Parameter<kt_int32u> * m_pLoopScanSetMinimumSize;
   // Stage 6 (REFLECTOR_SLAM.md 5.10): odometry prior.
   Parameter<kt_bool> * m_pOdometryPriorFusion;
   Parameter<kt_double> * m_pOdometryPriorStddevXyPerMeter;
@@ -3238,6 +3240,7 @@ public:
   bool getParamNearScanSets();
   int getParamNearScanSetSize();
   int getParamNearScanSetMinimumSize();
+  int getParamLoopScanSetMinimumSize();
   double getParamLoopClosureGateChi2();
   double getParamLoopClosureGateDriftXY();
   double getParamLoopClosureGateDriftYaw();
@@ -3307,6 +3310,7 @@ public:
   void setParamNearScanSets(bool b);
   void setParamNearScanSetSize(int n);
   void setParamNearScanSetMinimumSize(int n);
+  void setParamLoopScanSetMinimumSize(int n);
   void setParamLinkChainScans(int n);
   void setParamLinkChainSpreadDistance(double d);
   void setParamNearChainMinimumResponseCoarse(double v);
