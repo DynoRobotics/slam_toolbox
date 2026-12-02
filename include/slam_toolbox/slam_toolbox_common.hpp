@@ -43,6 +43,7 @@
 #include "std_msgs/msg/bool.hpp"
 #include "std_msgs/msg/empty.hpp"
 #include "afw_interfaces/msg/profiling_slam_map.hpp"
+#include "afw_interfaces/msg/profiling_slam_correction.hpp"
 #include "afw_interfaces/msg/profiling_slam_scan.hpp"
 
 #include "pluginlib/class_loader.hpp"
@@ -204,6 +205,7 @@ protected:
   // Where the time of adding scans and of the map update goes, for afw_profiling's bag topics.
   rclcpp::Publisher<afw_interfaces::msg::ProfilingSlamScan>::SharedPtr slam_scan_timing_pub_;
   rclcpp::Publisher<afw_interfaces::msg::ProfilingSlamMap>::SharedPtr slam_map_timing_pub_;
+  rclcpp::Publisher<afw_interfaces::msg::ProfilingSlamCorrection>::SharedPtr slam_correction_pub_;
   std::shared_ptr<rclcpp::Service<nav_msgs::srv::GetMap>> ssMap_;
   std::shared_ptr<rclcpp::Service<slam_toolbox::srv::Pause>> ssPauseMeasurements_;
   std::shared_ptr<rclcpp::Service<slam_toolbox::srv::SerializePoseGraph>> ssSerialize_;
@@ -241,6 +243,9 @@ protected:
   double keyframe_fallback_distance_{0.0};
   double keyframe_correction_distance_{0.0};
   double keyframe_ridge_stddev_{0.0};
+  // Why the next scan added is added (ProfilingSlamScan::REASON_*), set by classifyScan and
+  // correctMovingPose.
+  uint8_t keyframe_add_reason_{afw_interfaces::msg::ProfilingSlamScan::REASON_DENSE};
   double keyframe_ridge_ratio_{0.0};
   double keyframe_ridge_hold_distance_{0.0};
   // Path left in which scans that moved enough are added without a correction attempt, after a

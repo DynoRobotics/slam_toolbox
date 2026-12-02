@@ -382,6 +382,8 @@ void SlamToolbox::setROSInterfaces()
     "/profiling/slam_scans", 10);
   slam_map_timing_pub_ = this->create_publisher<afw_interfaces::msg::ProfilingSlamMap>(
     "/profiling/slam_map", 10);
+  slam_correction_pub_ = this->create_publisher<afw_interfaces::msg::ProfilingSlamCorrection>(
+    "/profiling/slam_corrections", 10);
   sst_ = this->create_publisher<nav_msgs::msg::OccupancyGrid>(
     map_name_, rclcpp::QoS(rclcpp::KeepLast(1)).transient_local().reliable());
   sstm_ = this->create_publisher<nav_msgs::msg::MapMetaData>(
@@ -771,6 +773,9 @@ SlamToolbox::ScanAction SlamToolbox::classifyScan(
 {
   scan_ctr_++;
   const bool stationary_correction = odom_pose && stationary_ && stationary_->params().enabled;
+  keyframe_add_reason_ = keyframe_radius_ > 0.0 ?
+    afw_interfaces::msg::ProfilingSlamScan::REASON_NEW_AREA :
+    afw_interfaces::msg::ProfilingSlamScan::REASON_DENSE;
 
   // we are in a paused mode, reject incomming information
   if (isPaused(NEW_MEASUREMENTS)) {
@@ -827,7 +832,11 @@ SlamToolbox::ScanAction SlamToolbox::classifyScan(
     keyframe_last_candidate_ = *odom_pose;
     if (keyframe_ridge_remaining_ > 0.0) {
       keyframe_ridge_remaining_ -= step;
+      keyframe_add_reason_ = afw_interfaces::msg::ProfilingSlamScan::REASON_RIDGE_HOLD;
       return ScanAction::AddToGraph;
+    }
+    if (keyframe_path_since_fix_ >= keyframe_fallback_distance_) {
+      keyframe_add_reason_ = afw_interfaces::msg::ProfilingSlamScan::REASON_FALLBACK;
     }
     if (keyframe_path_since_fix_ < keyframe_fallback_distance_ && keyframeCovered(sensor_pose)) {
       if (keyframe_path_since_attempt_ < keyframe_correction_distance_) {
@@ -893,7 +902,27 @@ SlamToolbox::MovingAttempt SlamToolbox::correctMovingPose(
 {
   MovingAttempt attempt;
   std::unique_ptr<LocalizedRangeScan> range_scan(getLocalizedRangeScan(laser, scan, odom_pose));
+  const auto waiting = std::chrono::steady_clock::now();
   boost::mutex::scoped_lock lock(smapper_mutex_);
+  const auto matching = std::chrono::steady_clock::now();
+  afw_interfaces::msg::ProfilingSlamCorrection profile;
+  profile.kind = afw_interfaces::msg::ProfilingSlamCorrection::KIND_MOVING;
+  profile.lock_wait_ms = static_cast<float>(msSince(waiting));
+  profile.path_since_fix_m = static_cast<float>(keyframe_path_since_fix_);
+  const auto publish = [&](uint8_t outcome) {
+      profile.header.stamp = wallStamp();
+      profile.scan_stamp = scan->header.stamp;
+      profile.outcome = outcome;
+      profile.match_ms = static_cast<float>(msSince(matching));
+      profile.response = static_cast<float>(attempt.response);
+      profile.position_jump_m = static_cast<float>(
+        attempt.matched.GetPosition().Distance(attempt.predicted.GetPosition()));
+      profile.heading_jump_rad = static_cast<float>(std::abs(karto::math::NormalizeAngle(
+        attempt.matched.GetHeading() - attempt.predicted.GetHeading())));
+      profile.major_stddev_m = static_cast<float>(attempt.major_stddev);
+      profile.minor_stddev_m = static_cast<float>(attempt.minor_stddev);
+      slam_correction_pub_->publish(profile);
+    };
   karto::Mapper * mapper = smapper_->getMapper();
   ++keyframe_corrections_;
   attempt.predicted = mapper->PredictCorrectedPose(range_scan.get());
@@ -932,15 +961,21 @@ SlamToolbox::MovingAttempt SlamToolbox::correctMovingPose(
     // Placing a keyframe here gives the graph the constraints a correction would not.
     attempt.ridge = true;
     keyframe_ridge_remaining_ = keyframe_ridge_hold_distance_;
+    keyframe_add_reason_ = afw_interfaces::msg::ProfilingSlamScan::REASON_RIDGE;
+    publish(afw_interfaces::msg::ProfilingSlamCorrection::OUTCOME_RIDGE);
     return attempt;
   }
-  attempt.accepted = attempt.response >= keyframe_correction_min_response_ &&
+  const bool response_ok = attempt.response >= keyframe_correction_min_response_;
+  const bool jump_ok =
     attempt.matched.GetPosition().Distance(attempt.predicted.GetPosition()) <=
     keyframe_correction_max_translation_ &&
     std::abs(karto::math::NormalizeAngle(
       attempt.matched.GetHeading() - attempt.predicted.GetHeading())) <=
     keyframe_correction_max_heading_;
+  attempt.accepted = response_ok && jump_ok;
   if (!attempt.accepted) {
+    publish(!response_ok ? afw_interfaces::msg::ProfilingSlamCorrection::OUTCOME_LOW_RESPONSE :
+      afw_interfaces::msg::ProfilingSlamCorrection::OUTCOME_JUMP);
     return attempt;
   }
   ++keyframe_corrections_accepted_;
@@ -950,6 +985,7 @@ SlamToolbox::MovingAttempt SlamToolbox::correctMovingPose(
   // The next keyframe is matched and linked against these, not the last scans added, which may
   // be far back by now.
   mapper->SetRunningScans(range_scan->GetSensorName(), reference);
+  publish(afw_interfaces::msg::ProfilingSlamCorrection::OUTCOME_ACCEPTED);
   setTransformFromPoses(attempt.matched, odom_pose, scan->header.stamp, false);
   publishPose(attempt.matched, covariance, scan->header.stamp);
   return attempt;
@@ -1034,6 +1070,7 @@ LocalizedRangeScan * SlamToolbox::addScan(
     afw_interfaces::msg::ProfilingSlamScan timing;
     timing.header.stamp = wallStamp();
     timing.scan_stamp = scan->header.stamp;
+    timing.reason = keyframe_add_reason_;
     timing.lock_wait_ms = static_cast<float>(lock_wait_ms);
     timing.process_ms = static_cast<float>(msSince(processing));
     // The graph is made on the first scan; it then starts counting from zero.
@@ -1088,7 +1125,10 @@ SlamToolbox::StationaryAttempt SlamToolbox::correctStationaryPose(
 {
   StationaryAttempt attempt;
   std::unique_ptr<LocalizedRangeScan> range_scan(getLocalizedRangeScan(laser, scan, odom_pose));
+  const auto waiting = std::chrono::steady_clock::now();
   boost::mutex::scoped_lock lock(smapper_mutex_);
+  const auto matching = std::chrono::steady_clock::now();
+  const double lock_wait_ms = msSince(waiting);
   karto::Mapper * mapper = smapper_->getMapper();
   attempt.predicted = mapper->PredictCorrectedPose(range_scan.get());
   Matrix3 covariance;
@@ -1097,6 +1137,31 @@ SlamToolbox::StationaryAttempt SlamToolbox::correctStationaryPose(
   attempt.matched = range_scan->GetCorrectedPose();
   attempt.verdict = stationary_->evaluate(attempt.predicted, attempt.matched, attempt.response,
       odom_pose, rclcpp::Time(scan->header.stamp).seconds());
+  {
+    using Correction = afw_interfaces::msg::ProfilingSlamCorrection;
+    Correction profile;
+    profile.header.stamp = wallStamp();
+    profile.scan_stamp = scan->header.stamp;
+    profile.kind = Correction::KIND_STATIONARY;
+    const auto reason = attempt.verdict.reason;
+    profile.outcome = attempt.verdict.accepted ? Correction::OUTCOME_ACCEPTED :
+      reason == StationaryCorrection::Reason::LowResponse ? Correction::OUTCOME_LOW_RESPONSE :
+      reason == StationaryCorrection::Reason::Heading ||
+      reason == StationaryCorrection::Reason::Translation ? Correction::OUTCOME_JUMP :
+      Correction::OUTCOME_REJECTED;
+    profile.reason = StationaryCorrection::toString(reason);
+    profile.lock_wait_ms = static_cast<float>(lock_wait_ms);
+    profile.match_ms = static_cast<float>(msSince(matching));
+    profile.response = static_cast<float>(attempt.response);
+    profile.position_jump_m = static_cast<float>(
+      attempt.matched.GetPosition().Distance(attempt.predicted.GetPosition()));
+    profile.heading_jump_rad = static_cast<float>(std::abs(karto::math::NormalizeAngle(
+      attempt.matched.GetHeading() - attempt.predicted.GetHeading())));
+    const auto [major_stddev, minor_stddev] = positionStddevs(covariance);
+    profile.major_stddev_m = static_cast<float>(major_stddev);
+    profile.minor_stddev_m = static_cast<float>(minor_stddev);
+    slam_correction_pub_->publish(profile);
+  }
   const double heading_deg = karto::math::NormalizeAngle(
     attempt.matched.GetHeading() - attempt.predicted.GetHeading()) * 180.0 / M_PI;
   if (!attempt.verdict.accepted) {
