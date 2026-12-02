@@ -1019,7 +1019,8 @@ public:
     return m_NearChainStats;
   }
 
-  // Wall time (s) spent in each phase since construction, for offline_replay's profiling.
+  // Wall time (s) spent in each phase since construction, for offline_replay's profiling and
+  // the live node's /profiling/slam_scans.
   // match is inside near and loop; solve is inside loop and the periodic solve.
   struct PhaseSeconds
   {

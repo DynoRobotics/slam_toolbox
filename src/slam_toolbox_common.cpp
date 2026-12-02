@@ -22,12 +22,42 @@
 #include <string>
 #include <chrono>
 #include <cmath>
+#include <limits>
+#include <tuple>
+#include <utility>
 #include <stdexcept>
 #include "slam_toolbox/slam_toolbox_common.hpp"
 #include "slam_toolbox/serialization.hpp"
 
 namespace slam_toolbox
 {
+
+namespace
+{
+double msSince(const std::chrono::steady_clock::time_point & start)
+{
+  return std::chrono::duration<double, std::milli>(
+    std::chrono::steady_clock::now() - start).count();
+}
+
+builtin_interfaces::msg::Time wallStamp()
+{
+  return rclcpp::Clock(RCL_SYSTEM_TIME).now();
+}
+
+// Scans and edges in the graph. Caller holds smapper_mutex_.
+std::pair<uint32_t, uint32_t> graphSize(const karto::MapperGraph * graph)
+{
+  if (graph == nullptr) {
+    return {0, 0};
+  }
+  std::size_t scans = 0;
+  for (const auto & sensor : graph->GetVertices()) {
+    scans += sensor.second.size();
+  }
+  return {static_cast<uint32_t>(scans), static_cast<uint32_t>(graph->GetEdges().size())};
+}
+}  // namespace
 
 /*****************************************************************************/
 SlamToolbox::SlamToolbox()
@@ -327,6 +357,10 @@ void SlamToolbox::setROSInterfaces()
 
   pose_pub_ = this->create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>(
     "pose", 10);
+  slam_scan_timing_pub_ = this->create_publisher<afw_interfaces::msg::ProfilingSlamScan>(
+    "/profiling/slam_scans", 10);
+  slam_map_timing_pub_ = this->create_publisher<afw_interfaces::msg::ProfilingSlamMap>(
+    "/profiling/slam_map", 10);
   sst_ = this->create_publisher<nav_msgs::msg::OccupancyGrid>(
     map_name_, rclcpp::QoS(rclcpp::KeepLast(1)).transient_local().reliable());
   sstm_ = this->create_publisher<nav_msgs::msg::MapMetaData>(
@@ -409,11 +443,21 @@ void SlamToolbox::publishVisualizations()
   rclcpp::Rate r(1.0 / map_update_interval);
 
   while (rclcpp::ok()) {
-    updateMap();
+    afw_interfaces::msg::ProfilingSlamMap timing;
+    timing.map_ms = timing.graph_ms = timing.map_lock_wait_ms = timing.graph_lock_wait_ms =
+      std::numeric_limits<float>::quiet_NaN();
+    updateMap(&timing);
     if (!isPaused(VISUALIZING_GRAPH)) {
+      const auto waiting = std::chrono::steady_clock::now();
       boost::mutex::scoped_lock lock(smapper_mutex_);
+      timing.graph_lock_wait_ms = static_cast<float>(msSince(waiting));
+      const auto start = std::chrono::steady_clock::now();
       closure_assistant_->publishGraph();
+      timing.graph_ms = static_cast<float>(msSince(start));
+      timing.graph_scans = graphSize(smapper_->getMapper()->GetGraph()).first;
     }
+    timing.header.stamp = wallStamp();
+    slam_map_timing_pub_->publish(timing);
     r.sleep();
   }
 }
@@ -538,13 +582,18 @@ void SlamToolbox::applyExtrinsicSeed()
 }
 
 /*****************************************************************************/
-bool SlamToolbox::updateMap()
+bool SlamToolbox::updateMap(afw_interfaces::msg::ProfilingSlamMap * timing)
 /*****************************************************************************/
 {
   if (sst_->get_subscription_count() == 0) {
     return true;
   }
+  const auto waiting = std::chrono::steady_clock::now();
   boost::mutex::scoped_lock lock(smapper_mutex_);
+  const auto start = std::chrono::steady_clock::now();
+  if (timing) {
+    timing->map_lock_wait_ms = static_cast<float>(msSince(waiting));
+  }
   OccupancyGrid * occ_grid = smapper_->getOccupancyGrid(resolution_);
   if (!occ_grid) {
     return false;
@@ -558,6 +607,12 @@ bool SlamToolbox::updateMap()
     std::move(std::make_unique<nav_msgs::msg::OccupancyGrid>(map_.map)));
   sstm_->publish(
     std::move(std::make_unique<nav_msgs::msg::MapMetaData>(map_.map.info)));
+  if (timing) {
+    timing->map_ms = static_cast<float>(msSince(start));
+    timing->map_width = map_.map.info.width;
+    timing->map_height = map_.map.info.height;
+    timing->graph_scans = graphSize(smapper_->getMapper()->GetGraph()).first;
+  }
 
   delete occ_grid;
   occ_grid = nullptr;
@@ -738,7 +793,14 @@ LocalizedRangeScan * SlamToolbox::addScan(
     laser, scan, odom_pose);
 
   // Add the localized range scan to the smapper
+  const auto waiting = std::chrono::steady_clock::now();
   boost::mutex::scoped_lock lock(smapper_mutex_);
+  const double lock_wait_ms = msSince(waiting);
+  // Karto's own time per phase, counted since the graph was made: the difference over this scan.
+  const karto::MapperGraph * graph = smapper_->getMapper()->GetGraph();
+  const auto phases_before =
+    graph ? graph->GetPhaseSeconds() : karto::MapperGraph::PhaseSeconds{};
+  const auto processing = std::chrono::steady_clock::now();
   // karto keeps a first scan's corrected pose (it predicts only from a previous scan).
   if (place_first_scan_by_map_to_odom_ && processor_type_ == PROCESS) {
     place_first_scan_by_map_to_odom_ = false;
@@ -780,6 +842,27 @@ LocalizedRangeScan * SlamToolbox::addScan(
   // if successfully processed, create odom to map transformation
   // and add our scan to storage
   if (processed) {
+    afw_interfaces::msg::ProfilingSlamScan timing;
+    timing.header.stamp = wallStamp();
+    timing.scan_stamp = scan->header.stamp;
+    timing.lock_wait_ms = static_cast<float>(lock_wait_ms);
+    timing.process_ms = static_cast<float>(msSince(processing));
+    // The graph is made on the first scan; it then starts counting from zero.
+    graph = smapper_->getMapper()->GetGraph();
+    if (graph) {
+      const auto & after = graph->GetPhaseSeconds();
+      timing.near_ms = static_cast<float>((after.near - phases_before.near) * 1e3);
+      timing.loop_ms = static_cast<float>((after.loop - phases_before.loop) * 1e3);
+      timing.match_ms = static_cast<float>((after.match - phases_before.match) * 1e3);
+      timing.solve_ms = static_cast<float>((after.solve - phases_before.solve) * 1e3);
+      timing.near_chains =
+        static_cast<uint32_t>(after.nearChains - phases_before.nearChains);
+      timing.near_chains_matched =
+        static_cast<uint32_t>(after.nearChainsMatched - phases_before.nearChainsMatched);
+      std::tie(timing.graph_scans, timing.graph_edges) = graphSize(graph);
+    }
+    slam_scan_timing_pub_->publish(timing);
+
     if (enable_interactive_mode_) {
       scan_holder_->addScan(*scan);
     }

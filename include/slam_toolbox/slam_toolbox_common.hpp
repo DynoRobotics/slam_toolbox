@@ -42,6 +42,8 @@
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "std_msgs/msg/bool.hpp"
 #include "std_msgs/msg/empty.hpp"
+#include "afw_interfaces/msg/profiling_slam_map.hpp"
+#include "afw_interfaces/msg/profiling_slam_scan.hpp"
 
 #include "pluginlib/class_loader.hpp"
 
@@ -107,7 +109,9 @@ protected:
     karto::LaserRangeFinder * laser, const sensor_msgs::msg::LaserScan::ConstSharedPtr & scan,
     karto::Pose2 & karto_pose);
   karto::LocalizedRangeScan * addScan(karto::LaserRangeFinder * laser, PosedScan & scanWPose);
-  bool updateMap();
+  // Builds and publishes the map, if anything subscribes to it. With timing, also fills in its
+  // map fields (ProfilingSlamMap).
+  bool updateMap(afw_interfaces::msg::ProfilingSlamMap * timing = nullptr);
   // Applies pending_extrinsic_seed_ to the solver once the laser exists. Caller holds
   // smapper_mutex_.
   void applyExtrinsicSeed();
@@ -172,6 +176,9 @@ protected:
   std::shared_ptr<rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>> sst_;
   std::shared_ptr<rclcpp::Publisher<nav_msgs::msg::MapMetaData>> sstm_;
   std::shared_ptr<rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>> pose_pub_;
+  // Where the time of adding scans and of the map update goes, for afw_profiling's bag topics.
+  rclcpp::Publisher<afw_interfaces::msg::ProfilingSlamScan>::SharedPtr slam_scan_timing_pub_;
+  rclcpp::Publisher<afw_interfaces::msg::ProfilingSlamMap>::SharedPtr slam_map_timing_pub_;
   std::shared_ptr<rclcpp::Service<nav_msgs::srv::GetMap>> ssMap_;
   std::shared_ptr<rclcpp::Service<slam_toolbox::srv::Pause>> ssPauseMeasurements_;
   std::shared_ptr<rclcpp::Service<slam_toolbox::srv::SerializePoseGraph>> ssSerialize_;

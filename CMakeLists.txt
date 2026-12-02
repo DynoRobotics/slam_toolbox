@@ -32,6 +32,7 @@ find_package(rviz_rendering REQUIRED)
 find_package(interactive_markers REQUIRED)
 find_package(Qt5 REQUIRED COMPONENTS Core Gui Widgets Test Concurrent)
 find_package(rclcpp_components REQUIRED)
+find_package(afw_interfaces REQUIRED)
 
 #karto_sdk lib
 set(BUILD_SHARED_LIBS ON)
@@ -60,6 +61,7 @@ set(dependencies
   interactive_markers
   Qt5
   rclcpp_components
+  afw_interfaces
 )
 
 set(libraries
