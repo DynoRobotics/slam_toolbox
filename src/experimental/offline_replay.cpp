@@ -3,7 +3,7 @@
 // (REFLECTOR_SLAM.md §7).
 //
 // Usage:
-//   offline_replay <bag> <out_prefix> [--save] [--surface <file>] [--loop-surface <file>]
+//   offline_replay <bag> <out_prefix> [--save] [--map] [--surface <file>] [--loop-surface <file>]
 //     [--viz] [--rate <factor>] [--start <seconds>] [--reset-at <seconds>]
 //     --ros-args --params-file <slam params> [-p ...]
 //
@@ -15,8 +15,9 @@
 // (odom pose, shouldProcessScan, addScan), one at a time. Writes <out_prefix>_poses.csv with the
 // pose of every processed scan when it was added (online) and after the last scan (final), what
 // the reflector layer did in its sequential match, and
-// with --save also <out_prefix>.posegraph/.data. --surface writes every candidate pose of the
-// sequential matcher's searches to <file> (REFLECTOR_SLAM.md 5.10; scripts/reflector_eval/
+// with --save also <out_prefix>.posegraph/.data, with --map the final map as the live node builds
+// /map, <out_prefix>_map.pgm/.yaml (scripts/reflector_eval/compare_replays.py draws it).
+// --surface writes every candidate pose of the sequential matcher's searches to <file> (REFLECTOR_SLAM.md 5.10; scripts/reflector_eval/
 // surface.py reads it). --loop-surface writes each coarse search of the loop matcher (loop
 // closures and gated near chains) as a grid of the best response per position
 // (ScanMatcher::SetPositionSurfaceDump). Every gated match attempt goes to
@@ -211,8 +212,17 @@ public:
     if (save) {
       serialization::write(out_prefix, *smapper_->getMapper(), *dataset_, shared_from_this());
     }
+    if (write_map_) {
+      writeMap(out_prefix + "_map");
+    }
     const double seconds = std::chrono::duration<double>(
       std::chrono::steady_clock::now() - start).count();
+    if (smapper_->getMapper()->GetGraph() == nullptr) {
+      // No scan was added, e.g. base_frame not in the bag's tf (older bags: base_frame).
+      RCLCPP_ERROR(get_logger(), "offline_replay: %zu scans read, none processed (%zu without "
+        "odom): is base_frame '%s' in the bag's tf?", scans_read_, no_odom_, base_frame_.c_str());
+      return 1;
+    }
     // Graph edges: sequential (consecutive scans) vs cross links (near chains, loop closures).
     std::size_t sequential = 0, cross = 0;
     for (const auto * edge : smapper_->getMapper()->GetGraph()->GetEdges()) {
@@ -543,6 +553,44 @@ private:
     std::fclose(f);
   }
 
+  // The final occupancy grid, built as the live node builds /map, as a ROS map: <prefix>.pgm
+  // (black occupied, light free, grey unknown, north up) and <prefix>.yaml.
+  void writeMap(const std::string & prefix)
+  {
+    mapper_utils::SMapper::MapSnapshot snapshot;
+    {
+      boost::mutex::scoped_lock lock(smapper_mutex_);
+      snapshot = smapper_->snapshotMap();
+    }
+    std::unique_ptr<karto::OccupancyGrid> grid(
+      mapper_utils::SMapper::buildOccupancyGrid(snapshot, resolution_));
+    if (!grid) {
+      return;
+    }
+    const kt_int32s width = grid->GetWidth(), height = grid->GetHeight();
+    FILE * f = std::fopen((prefix + ".pgm").c_str(), "wb");
+    std::fprintf(f, "P5\n%d %d\n255\n", width, height);
+    for (kt_int32s y = height - 1; y >= 0; --y) {
+      for (kt_int32s x = 0; x < width; ++x) {
+        const kt_int8u value = grid->GetValue(karto::Vector2<kt_int32s>(x, y));
+        std::fputc(value == karto::GridStates_Occupied ? 0 :
+          value == karto::GridStates_Free ? 254 : 205, f);
+      }
+    }
+    std::fclose(f);
+    const karto::Vector2<kt_double> origin = grid->GetCoordinateConverter()->GetOffset();
+    FILE * y = std::fopen((prefix + ".yaml").c_str(), "w");
+    const std::string image = prefix.substr(prefix.find_last_of('/') + 1) + ".pgm";
+    std::fprintf(y, "image: %s\nresolution: %.4f\norigin: [%.4f, %.4f, 0.0]\nnegate: 0\n"
+      "occupied_thresh: 0.65\nfree_thresh: 0.196\n", image.c_str(), resolution_,
+      origin.GetX(), origin.GetY());
+    std::fclose(y);
+  }
+
+public:
+  bool write_map_{false};
+
+private:
   std::map<int, Online> online_;
   // Stationary correction attempts (stationary_correction), with their scan stamps.
   std::vector<std::pair<int64_t, StationaryAttempt>> corrections_;
@@ -604,12 +652,13 @@ int main(int argc, char ** argv)
   const auto args = rclcpp::init_and_remove_ros_arguments(argc, argv);
   if (args.size() < 3) {
     std::fprintf(stderr,
-      "Usage: %s <bag> <out_prefix> [--save] [--surface <file>] [--loop-surface <file>] "
+      "Usage: %s <bag> <out_prefix> [--save] [--map] [--surface <file>] [--loop-surface <file>] "
       "[--viz] [--rate <factor>] [--start <seconds>] [--reset-at <seconds>] --ros-args ...\n",
       argv[0]);
     return 1;
   }
   bool save = false;
+  bool write_map = false;
   bool viz = false;
   double rate = 0.0;
   double start_offset = 0.0;
@@ -619,6 +668,8 @@ int main(int argc, char ** argv)
   for (std::size_t i = 3; i < args.size(); i++) {
     if (args[i] == "--save") {
       save = true;
+    } else if (args[i] == "--map") {
+      write_map = true;
     } else if (args[i] == "--surface" && i + 1 < args.size()) {
       surface = args[++i];
     } else if (args[i] == "--loop-surface" && i + 1 < args.size()) {
@@ -648,6 +699,7 @@ int main(int argc, char ** argv)
 
   auto node = std::make_shared<slam_toolbox::OfflineReplay>(rclcpp::NodeOptions());
   node->configure();
+  node->write_map_ = write_map;
   if (!surface.empty()) {
     node->surface_ = std::make_unique<std::ofstream>(surface);
     *node->surface_ << std::setprecision(9);
