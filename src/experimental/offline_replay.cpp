@@ -4,7 +4,7 @@
 //
 // Usage:
 //   offline_replay <bag> <out_prefix> [--save] [--map] [--surface <file>] [--loop-surface <file>]
-//     [--viz] [--rate <factor>] [--start <seconds>] [--reset-at <seconds>]
+//     [--viz] [--rate <factor>] [--start <seconds>] [--end <seconds>] [--reset-at <seconds>]
 //     --ros-args --params-file <slam params> [-p ...]
 //
 // The bag needs the scan topic (scan_topic, e.g. /scan_filtered) and /tf, /tf_static.
@@ -37,6 +37,9 @@
 // --start <seconds> skips the scans in the first <seconds> after the bag's first scan (by scan
 // stamp); slam starts on the first scan after that, with the transforms before it already in
 // the buffer.
+//
+// --end <seconds> stops reading at the first scan stamped that many seconds after the bag's first
+// scan, e.g. before an odometry reset at the end of a recording.
 //
 // --reset-at <seconds> resets the map (as slam_toolbox/reset_map does) before the first scan
 // that many seconds after the bag's first scan.
@@ -102,6 +105,8 @@ public:
     // --start: scans stamped before this are skipped (set from the first scan).
     std::optional<rclcpp::Time> start_at;
     std::size_t skipped = 0;
+    // --end: reading stops at the first scan stamped at or after this (set from the first scan).
+    std::optional<rclcpp::Time> end_at;
     // --reset-at: set from the first scan, cleared once the map is reset.
     std::optional<rclcpp::Time> reset_at;
     const auto feed = [&](const sensor_msgs::msg::LaserScan::ConstSharedPtr & scan) {
@@ -138,10 +143,18 @@ public:
         if (!start_at) {
           start_at = rclcpp::Time(scan->header.stamp, RCL_ROS_TIME) +
             rclcpp::Duration::from_seconds(start_offset);
+          if (end_offset_) {
+            end_at = rclcpp::Time(scan->header.stamp, RCL_ROS_TIME) +
+              rclcpp::Duration::from_seconds(*end_offset_);
+          }
           if (reset_offset) {
             reset_at = rclcpp::Time(scan->header.stamp, RCL_ROS_TIME) +
               rclcpp::Duration::from_seconds(*reset_offset);
           }
+        }
+        if (end_at && rclcpp::Time(scan->header.stamp, RCL_ROS_TIME) >= *end_at) {
+          RCLCPP_INFO(get_logger(), "offline_replay: --end: stopped at %.1f s", *end_offset_);
+          break;
         }
         if (rclcpp::Time(scan->header.stamp, RCL_ROS_TIME) < *start_at) {
           ++skipped;
@@ -589,6 +602,7 @@ private:
 
 public:
   bool write_map_{false};
+  std::optional<double> end_offset_;  // --end
 
 private:
   std::map<int, Online> online_;
@@ -653,7 +667,8 @@ int main(int argc, char ** argv)
   if (args.size() < 3) {
     std::fprintf(stderr,
       "Usage: %s <bag> <out_prefix> [--save] [--map] [--surface <file>] [--loop-surface <file>] "
-      "[--viz] [--rate <factor>] [--start <seconds>] [--reset-at <seconds>] --ros-args ...\n",
+      "[--viz] [--rate <factor>] [--start <seconds>] [--end <seconds>] [--reset-at <seconds>] "
+      "--ros-args ...\n",
       argv[0]);
     return 1;
   }
@@ -663,6 +678,7 @@ int main(int argc, char ** argv)
   double rate = 0.0;
   double start_offset = 0.0;
   std::optional<double> reset_offset;
+  std::optional<double> end_offset;
   std::string surface;
   std::string loop_surface;
   for (std::size_t i = 3; i < args.size(); i++) {
@@ -680,6 +696,8 @@ int main(int argc, char ** argv)
       rate = std::stod(args[++i]);
     } else if (args[i] == "--start" && i + 1 < args.size()) {
       start_offset = std::stod(args[++i]);
+    } else if (args[i] == "--end" && i + 1 < args.size()) {
+      end_offset = std::stod(args[++i]);
     } else if (args[i] == "--reset-at" && i + 1 < args.size()) {
       reset_offset = std::stod(args[++i]);
     } else {
@@ -700,6 +718,7 @@ int main(int argc, char ** argv)
   auto node = std::make_shared<slam_toolbox::OfflineReplay>(rclcpp::NodeOptions());
   node->configure();
   node->write_map_ = write_map;
+  node->end_offset_ = end_offset;
   if (!surface.empty()) {
     node->surface_ = std::make_unique<std::ofstream>(surface);
     *node->surface_ << std::setprecision(9);
