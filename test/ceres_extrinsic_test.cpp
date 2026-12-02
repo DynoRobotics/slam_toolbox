@@ -436,14 +436,12 @@ TEST(CeresExtrinsicTest, ResetRestoresTheNominal)
     "reset_lidar", robotPoses, Pose2(0.55, 0.02, 0.05), nominalOffset,
     /*prior_stddev_xy=*/1.0, /*prior_stddev_yaw=*/1.0, scans, vertices, edges);
   ASSERT_GT(std::abs(solver->GetSensorOffsetCorrections().at("reset_lidar").GetHeading()), 0.01);
-  ASSERT_EQ(solver->GetSensorOffsetCovariances().count("reset_lidar"), 1u);
 
   EXPECT_TRUE(solver->SetSensorOffsetCorrection(Pose2()));
   const Pose2 & estimate = solver->GetSensorOffsetCorrections().at("reset_lidar");
   EXPECT_DOUBLE_EQ(estimate.GetX(), nominalOffset.GetX());
   EXPECT_DOUBLE_EQ(estimate.GetY(), nominalOffset.GetY());
   EXPECT_DOUBLE_EQ(estimate.GetHeading(), nominalOffset.GetHeading());
-  EXPECT_EQ(solver->GetSensorOffsetCovariances().count("reset_lidar"), 0u);
 
   cleanup(scans, vertices, edges);
 }
@@ -575,10 +573,6 @@ TEST(CeresExtrinsicTest, XyOffLearnsTheYawOnly)
   EXPECT_DOUBLE_EQ(estimate.GetX(), nominal.GetX());
   EXPECT_DOUBLE_EQ(estimate.GetY(), nominal.GetY());
   EXPECT_NEAR(estimate.GetHeading(), 0.015, 1e-3);
-  const Eigen::Matrix3d & cov = solver->GetSensorOffsetCovariances().at("yaw_only_lidar");
-  EXPECT_EQ(cov(0, 0), 0.0);
-  EXPECT_EQ(cov(1, 1), 0.0);
-  EXPECT_GT(cov(2, 2), 0.0);
 
   cleanup(scans, vertices, edges);
 }
@@ -610,7 +604,6 @@ TEST(CeresExtrinsicTest, YawOffLearnsTheXyOnly)
   EXPECT_DOUBLE_EQ(estimate.GetHeading(), seed.GetHeading());
   EXPECT_NEAR(estimate.GetX(), groundTruthExtrinsic.GetX(), 1e-3);
   EXPECT_NEAR(estimate.GetY(), groundTruthExtrinsic.GetY(), 1e-3);
-  EXPECT_EQ(solver->GetSensorOffsetCovariances().at("xy_only_lidar")(2, 2), 0.0);
 
   cleanup(scans, vertices, edges);
 }

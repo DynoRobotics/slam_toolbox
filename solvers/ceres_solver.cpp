@@ -267,52 +267,15 @@ void CeresSolver::Compute()
     corrections_.push_back(std::make_pair(iter->first, pose));
   }
 
-  // store the live sensor extrinsic estimate(s), and their marginal covariance for the RViz
-  // debug publisher -- both empty/unpopulated if extrinsic calibration is disabled.
+  // store the live sensor extrinsic estimate(s) -- empty if extrinsic calibration is disabled.
+  // Their marginal covariance is not computed: it needs a factorization of the whole problem,
+  // which grew to cost more than the solve itself as the graph grows, after every solve.
+  // GetSensorOffsetCovariances() stays empty.
   sensor_offset_corrections_.clear();
   if (optimize_sensor_extrinsics_) {
     for (auto & kv : *sensor_offsets_) {
       sensor_offset_corrections_[kv.first] =
         karto::Pose2(kv.second(0), kv.second(1), kv.second(2));
-    }
-
-    // Over the learned components only (constant blocks have no covariance): a frozen one gets
-    // variance 0, and a fully frozen estimate keeps the covariance it was last learned with.
-    std::vector<int> free;
-    if (estimate_sensor_extrinsic_xy_) {
-      free = {0, 1};
-    }
-    if (estimate_sensor_extrinsic_yaw_) {
-      free.push_back(2);
-    }
-    ceres::Covariance::Options cov_options;
-    for (auto & kv : *sensor_offsets_) {
-      if (free.empty()) {
-        break;
-      }
-      Eigen::Vector3d & ext = kv.second;
-      std::vector<const double *> blocks;
-      for (const int i : free) {
-        blocks.push_back(&ext(i));
-      }
-      ceres::Covariance covariance(cov_options);
-      if (covariance.Compute(blocks, problem_)) {
-        Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> part(
-          free.size(), free.size());
-        if (covariance.GetCovarianceMatrix(blocks, part.data())) {
-          Eigen::Matrix3d cov = Eigen::Matrix3d::Zero();
-          for (size_t a = 0; a < free.size(); ++a) {
-            for (size_t b = 0; b < free.size(); ++b) {
-              cov(free[a], free[b]) = part(a, b);
-            }
-          }
-          (*sensor_offset_covariances_)[kv.first] = cov;
-        }
-      } else {
-        RCLCPP_WARN(node_->get_logger(),
-          "CeresSolver: Failed to compute marginal covariance for sensor extrinsic '%s'.",
-          kv.first.c_str());
-      }
     }
   }
 }

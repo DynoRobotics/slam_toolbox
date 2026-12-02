@@ -366,16 +366,6 @@ private:
         "offline_replay: extrinsic %s: correction in lidar frame x %.4f y %.4f yaw %.3f deg",
         sensor.c_str(), correction.position.x, correction.position.y,
         tf2::getYaw(correction.orientation) * 180.0 / M_PI);
-      // its marginal standard deviations (robot frame), what afw_calibration's save gate reads
-      const auto cov = solver->GetSensorOffsetCovariances().find(sensor);
-      if (cov != solver->GetSensorOffsetCovariances().end()) {
-        RCLCPP_INFO(get_logger(),
-          "offline_replay: extrinsic %s: stddev x %.4f y %.4f yaw %.4f rad", sensor.c_str(),
-          std::sqrt(cov->second(0, 0)), std::sqrt(cov->second(1, 1)),
-          std::sqrt(cov->second(2, 2)));
-      } else {
-        RCLCPP_INFO(get_logger(), "offline_replay: extrinsic %s: no covariance", sensor.c_str());
-      }
     }
   }
 

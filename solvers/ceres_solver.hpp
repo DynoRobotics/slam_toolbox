@@ -62,7 +62,7 @@ public:
   // Get the live, jointly-optimized sensor extrinsic offset estimates
   virtual const std::unordered_map<std::string, karto::Pose2> & GetSensorOffsetCorrections()
   const;
-  // Get the marginal covariance of each sensor extrinsic offset estimate
+  // The marginal covariance of each sensor extrinsic offset estimate: not computed, always empty
   virtual const std::unordered_map<std::string, Eigen::Matrix3d> & GetSensorOffsetCovariances()
   const;
   // Get the frozen nominal offset each sensor's extrinsic prior was anchored to
