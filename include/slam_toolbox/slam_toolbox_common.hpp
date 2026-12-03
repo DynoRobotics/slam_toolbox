@@ -32,6 +32,7 @@
 
 #include <Eigen/Core>
 #include <Eigen/LU>
+#include <Eigen/Eigenvalues>
 
 #include "rclcpp/rclcpp.hpp"
 #include "message_filters/subscriber.h"
@@ -169,6 +170,9 @@ protected:
   // (correctMovingPose). With no correction accepted for keyframe_fallback_distance of path,
   // the scan is added after all.
   bool keyframeCovered(const karto::Pose2 & sensor_pose);
+  // Graph scans within radius and keyframe_heading of the scan's predicted pose, counted up to
+  // limit.
+  std::size_t keyframesNear(const karto::Pose2 & sensor_pose, double radius, std::size_t limit);
   struct MovingAttempt
   {
     bool accepted{false};
@@ -183,6 +187,8 @@ protected:
     // Standard deviation of the match's position along its least and most certain axes (m).
     double major_stddev{0.0};
     double minor_stddev{0.0};
+    // Applied across its long axis only (keyframe_correction_ridge_axis_ratio).
+    bool ridge_axis{false};
   };
   MovingAttempt correctMovingPose(
     karto::LaserRangeFinder * laser, const sensor_msgs::msg::LaserScan::ConstSharedPtr & scan,
@@ -261,6 +267,13 @@ protected:
   uint8_t keyframe_add_reason_{afw_interfaces::msg::ProfilingSlamScan::REASON_DENSE};
   double keyframe_ridge_ratio_{0.0};
   double keyframe_ridge_hold_distance_{0.0};
+  // keyframe_ridge_radius, keyframe_ridge_max_nearby: a ridge scan is added only while fewer
+  // graph scans lie this close; 0: always.
+  double keyframe_ridge_radius_{0.0};
+  int keyframe_ridge_max_nearby_{0};
+  // keyframe_correction_ridge_axis_ratio: a match at least this elongated says nothing along its
+  // long axis; 0: off.
+  double keyframe_correction_ridge_axis_ratio_{0.0};
   // Path left in which scans that moved enough are added without a correction attempt, after a
   // ridge (keyframe_ridge_hold_distance).
   double keyframe_ridge_remaining_{0.0};

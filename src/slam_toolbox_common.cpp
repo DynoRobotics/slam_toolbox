@@ -344,6 +344,12 @@ void SlamToolbox::setParams()
   // After a ridge, scans are added without a correction attempt for this much path, renewed by
   // every scan added there that is a ridge itself: one match per scan along a corridor.
   keyframe_ridge_hold_distance_ = this->declare_parameter("keyframe_ridge_hold_distance", 0.0);
+  // A ridge scan, or one in the hold after it, is added only while fewer than
+  // keyframe_ridge_max_nearby graph scans lie within keyframe_ridge_radius (m, and
+  // keyframe_heading); past that it is corrected as any other. The first passes along a corridor
+  // build a dense graph; later ones do not grow it. 0: added on every pass.
+  keyframe_ridge_radius_ = this->declare_parameter("keyframe_ridge_radius", 0.5);
+  keyframe_ridge_max_nearby_ = this->declare_parameter("keyframe_ridge_max_nearby", 0);
   // Fused corrections: apply the match and the prediction weighted by their uncertainties, so a
   // match uncertain along a corridor corrects across it and leaves the position along it to
   // odometry. The prediction's uncertainty grows by these per sqrt(m) driven since the last fix.
@@ -354,6 +360,12 @@ void SlamToolbox::setParams()
   keyframe_fusion_stddev_yaw_ = this->declare_parameter("keyframe_fusion_stddev_yaw", 0.05);
   keyframe_correction_gate_chi2_ =
     this->declare_parameter("keyframe_correction_gate_chi2", 0.0);
+  // A fused correction whose match is at least this elongated (major / minor position stddev)
+  // corrects only across its long axis and in heading: along a featureless wall the match is the
+  // prediction plus a one-sided offset, and a fraction of it per correction walks the pose along
+  // the wall. 0: the match's own covariance in every direction.
+  keyframe_correction_ridge_axis_ratio_ =
+    this->declare_parameter("keyframe_correction_ridge_axis_ratio", 0.0);
 
   double tmp_val = 0.5;
   tmp_val = this->declare_parameter("transform_timeout", tmp_val);
@@ -842,8 +854,13 @@ SlamToolbox::ScanAction SlamToolbox::classifyScan(
     keyframe_last_candidate_ = *odom_pose;
     if (keyframe_ridge_remaining_ > 0.0) {
       keyframe_ridge_remaining_ -= step;
-      keyframe_add_reason_ = afw_interfaces::msg::ProfilingSlamScan::REASON_RIDGE_HOLD;
-      return ScanAction::AddToGraph;
+      if (keyframe_ridge_max_nearby_ <= 0 ||
+        keyframesNear(sensor_pose, keyframe_ridge_radius_, keyframe_ridge_max_nearby_) <
+        static_cast<std::size_t>(keyframe_ridge_max_nearby_))
+      {
+        keyframe_add_reason_ = afw_interfaces::msg::ProfilingSlamScan::REASON_RIDGE_HOLD;
+        return ScanAction::AddToGraph;
+      }
     }
     if (keyframe_path_since_fix_ >= keyframe_fallback_distance_) {
       keyframe_add_reason_ = afw_interfaces::msg::ProfilingSlamScan::REASON_FALLBACK;
@@ -875,6 +892,34 @@ bool SlamToolbox::isRidge(double major_stddev, double minor_stddev) const
 {
   return keyframe_ridge_stddev_ > 0.0 && major_stddev > keyframe_ridge_stddev_ &&
          (keyframe_ridge_ratio_ <= 0.0 || major_stddev > keyframe_ridge_ratio_ * minor_stddev);
+}
+
+/*****************************************************************************/
+std::size_t SlamToolbox::keyframesNear(
+  const Pose2 & sensor_pose, double radius, std::size_t limit)
+/*****************************************************************************/
+{
+  Pose2 predicted;
+  {
+    boost::mutex::scoped_lock l(map_to_odom_mutex_);
+    predicted = smapper_->toKartoPose(map_to_odom_ * smapper_->toTfPose(sensor_pose));
+  }
+  boost::mutex::scoped_lock lock(smapper_mutex_);
+  const double max_squared = radius * radius;
+  std::size_t count = 0;
+  for (const LocalizedRangeScan * keyframe : smapper_->getMapper()->GetAllProcessedScans()) {
+    if (keyframe == nullptr) {
+      continue;
+    }
+    const Pose2 pose = keyframe->GetSensorPose();
+    if (pose.GetPosition().SquaredDistance(predicted.GetPosition()) <= max_squared &&
+      std::abs(karto::math::NormalizeAngle(pose.GetHeading() - predicted.GetHeading())) <=
+      keyframe_heading_ && ++count >= limit)
+    {
+      break;
+    }
+  }
+  return count;
 }
 
 /*****************************************************************************/
@@ -967,7 +1012,24 @@ SlamToolbox::MovingAttempt SlamToolbox::correctMovingPose(
   attempt.response = mapper->MatchAgainst(range_scan.get(), reference, &covariance);
   attempt.matched = range_scan->GetCorrectedPose();
   std::tie(attempt.major_stddev, attempt.minor_stddev) = positionStddevs(covariance);
-  if (isRidge(attempt.major_stddev, attempt.minor_stddev)) {
+  // keyframe_ridge_max_nearby: past that many graph scans this close, a ridge is corrected.
+  const auto ridge_full = [&]() {
+      if (keyframe_ridge_max_nearby_ <= 0) {
+        return false;
+      }
+      const double r2 = keyframe_ridge_radius_ * keyframe_ridge_radius_;
+      int count = 0;
+      for (const auto & [squared, keyframe] : near) {
+        if (squared <= r2 && std::abs(karto::math::NormalizeAngle(
+            keyframe->GetSensorPose().GetHeading() - sensor.GetHeading())) <= keyframe_heading_ &&
+          ++count >= keyframe_ridge_max_nearby_)
+        {
+          return true;
+        }
+      }
+      return false;
+    };
+  if (isRidge(attempt.major_stddev, attempt.minor_stddev) && !ridge_full()) {
     // Placing a keyframe here gives the graph the constraints a correction would not.
     attempt.ridge = true;
     keyframe_ridge_remaining_ = keyframe_ridge_hold_distance_;
@@ -991,6 +1053,16 @@ SlamToolbox::MovingAttempt SlamToolbox::correctMovingPose(
       for (int c = 0; c < 3; ++c) {
         match_covariance(r, c) = covariance(r, c);
       }
+    }
+    if (keyframe_correction_ridge_axis_ratio_ > 0.0 &&
+      attempt.major_stddev >= keyframe_correction_ridge_axis_ratio_ * attempt.minor_stddev)
+    {
+      // No information along the long axis: its variance as large as the prediction can't follow.
+      const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> axes(
+        match_covariance.topLeftCorner<2, 2>());
+      const Eigen::Vector2d along = axes.eigenvectors().col(1);
+      match_covariance.topLeftCorner<2, 2>() += 1e4 * along * along.transpose();
+      attempt.ridge_axis = true;
     }
     const Eigen::Vector3d innovation(
       attempt.matched.GetX() - attempt.predicted.GetX(),
