@@ -696,8 +696,7 @@ void SMapper::configure(const rclcpp::Node::SharedPtr & node)
     declared("sequential_heading_gate", false),
     declared("sequential_heading_gate_floor", 0.044),
     declared("sequential_heading_gate_per_radian", 0.05),
-    declared("sequential_heading_gate_drift_rate", 0.01),
-    declared("sequential_heading_gate_weak_response", 0.0));
+    declared("sequential_heading_gate_drift_rate", 0.01));
 
   double odometry_prior_stddev_cross_per_m = 0.05;
   if (!node->has_parameter("odometry_prior_stddev_cross_per_m")) {

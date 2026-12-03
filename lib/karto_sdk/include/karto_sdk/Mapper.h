@@ -2847,7 +2847,6 @@ protected:
     kt_double floor{0.0};      // rad
     kt_double perRadian{0.0};
     kt_double driftRate{0.0};  // rad/s
-    kt_double weakResponse{0.0};  // below this match response, the limit is the floor alone
   };
   SequentialHeadingGate m_SequentialHeadingGate;
   kt_int32u m_SequentialHeadingRejections{0};
@@ -3338,10 +3337,9 @@ public:
   // odometric prediction by more than odometry can be off by since the last scan: floor, plus
   // perRadian of the odometric turn, plus driftRate (rad/s) times the time since. Such a match
   // is a weak scan matched wrongly (an open view during a spin); the next scan tries again, and
-  // the limit grows with time, so a real large error is still taken. A match weaker than
-  // weakResponse gets the floor alone: it never takes a large turn. Not serialized.
+  // the limit grows with time, so a real large error is still taken. Not serialized.
   void setParamSequentialHeadingGate(
-    bool enabled, double floor, double perRadian, double driftRate, double weakResponse);
+    bool enabled, double floor, double perRadian, double driftRate);
   kt_int32u GetSequentialHeadingRejections() const {return m_SequentialHeadingRejections;}
   void setParamOdometryPriorFuseHeading(bool v);
   void setParamOdometryPriorStddevCrossPerMeter(double v);

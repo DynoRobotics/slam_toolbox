@@ -32,7 +32,6 @@
 
 #include <Eigen/Core>
 #include <Eigen/LU>
-#include <Eigen/Eigenvalues>
 
 #include "rclcpp/rclcpp.hpp"
 #include "message_filters/subscriber.h"
@@ -169,9 +168,10 @@ protected:
   // nearest graph scans and, if the match passes the gate, corrects map->odom
   // (correctMovingPose). With no correction accepted for keyframe_fallback_distance of path,
   // the scan is added after all.
-  bool keyframeCovered(const karto::Pose2 & sensor_pose);
-  // Graph scans within radius and keyframe_heading of the scan's predicted pose, counted up to
-  // limit.
+  // The sensor pose in the map frame, from the current map->odom.
+  karto::Pose2 predictedSensorPose(const karto::Pose2 & odom_sensor_pose);
+  // Graph scans within radius and keyframe_heading of a map-frame sensor pose, counted up to
+  // limit. Call with smapper_mutex_ held.
   std::size_t keyframesNear(const karto::Pose2 & sensor_pose, double radius, std::size_t limit);
   struct MovingAttempt
   {
@@ -180,15 +180,13 @@ protected:
     bool ridge{false};
     karto::Pose2 predicted;  // robot pose in the map frame
     karto::Pose2 matched;
-    // The pose applied if accepted: the match, or with keyframe_correction_fusion the match and
-    // the prediction weighted by their uncertainties.
+    // The pose applied if accepted: the match and the prediction weighted by their
+    // uncertainties.
     karto::Pose2 applied;
     double response{-1.0};
     // Standard deviation of the match's position along its least and most certain axes (m).
     double major_stddev{0.0};
     double minor_stddev{0.0};
-    // Applied across its long axis only (keyframe_correction_ridge_axis_ratio).
-    bool ridge_axis{false};
   };
   MovingAttempt correctMovingPose(
     karto::LaserRangeFinder * laser, const sensor_msgs::msg::LaserScan::ConstSharedPtr & scan,
@@ -246,18 +244,14 @@ protected:
 
   std::unique_ptr<StationaryCorrection> stationary_;
 
-  // Keyframes (keyframeCovered, correctMovingPose).
+  // Keyframes (classifyScan, correctMovingPose).
   double keyframe_radius_{0.0};
   double keyframe_heading_{0.0};
   double keyframe_correction_min_response_{0.0};
-  double keyframe_correction_max_translation_{0.0};
-  double keyframe_correction_max_heading_{0.0};
   double keyframe_fallback_distance_{0.0};
-  double keyframe_correction_distance_{0.0};
   double keyframe_ridge_stddev_{0.0};
-  // Fused corrections (keyframe_correction_fusion): the robot pose's uncertainty at the last
-  // keyframe added or correction applied, grown by keyframe_fusion_stddev_* per sqrt(m) driven.
-  bool keyframe_correction_fusion_{false};
+  // The robot pose's uncertainty at the last keyframe added or correction applied, grown by
+  // keyframe_fusion_stddev_* per sqrt(m) driven.
   double keyframe_fusion_stddev_xy_{0.0};
   double keyframe_fusion_stddev_yaw_{0.0};
   double keyframe_correction_gate_chi2_{0.0};
@@ -271,9 +265,6 @@ protected:
   // graph scans lie this close; 0: always.
   double keyframe_ridge_radius_{0.0};
   int keyframe_ridge_max_nearby_{0};
-  // keyframe_correction_ridge_axis_ratio: a match at least this elongated says nothing along its
-  // long axis; 0: off.
-  double keyframe_correction_ridge_axis_ratio_{0.0};
   // Path left in which scans that moved enough are added without a correction attempt, after a
   // ridge (keyframe_ridge_hold_distance).
   double keyframe_ridge_remaining_{0.0};
@@ -282,8 +273,6 @@ protected:
   // A ridge (keyframe_ridge_stddev, keyframe_ridge_ratio): uncertain along one axis, as along a
   // corridor, not merely uncertain, as among small scattered objects.
   bool isRidge(double major_stddev, double minor_stddev) const;
-  // Path since the last correction attempt (keyframe_correction_distance).
-  double keyframe_path_since_attempt_{0.0};
   // Path since the last keyframe added or correction accepted, from the odom poses of the
   // scans classifyScan passed, and the last of those.
   double keyframe_path_since_fix_{0.0};

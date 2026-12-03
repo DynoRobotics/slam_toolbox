@@ -4664,9 +4664,9 @@ void Mapper::setParamOdometryPriorGateChi2(double v)
 }
 
 void Mapper::setParamSequentialHeadingGate(
-  bool enabled, double floor, double perRadian, double driftRate, double weakResponse)
+  bool enabled, double floor, double perRadian, double driftRate)
 {
-  m_SequentialHeadingGate = {enabled, floor, perRadian, driftRate, weakResponse};
+  m_SequentialHeadingGate = {enabled, floor, perRadian, driftRate};
 }
 
 void Mapper::setParamOdometryPriorStddevCrossPerMeter(double v)
@@ -4886,7 +4886,7 @@ kt_bool Mapper::Process(LocalizedRangeScan * pScan, Matrix3 * covariance)
     // correct scan (if not first scan)
     if (m_pUseScanMatching->GetValue() && pLastScan != NULL) {
       Pose2 bestPose;
-      const kt_double response = m_pSequentialScanMatcher->MatchScan(pScan,
+      m_pSequentialScanMatcher->MatchScan(pScan,
         m_pMapperSensorManager->GetRunningScans(pScan->GetSensorName()),
         bestPose,
         cov);
@@ -4903,13 +4903,8 @@ kt_bool Mapper::Process(LocalizedRangeScan * pScan, Matrix3 * covariance)
         const kt_double turn = fabs(math::NormalizeAngle(
           pScan->GetOdometricPose().GetHeading() - fromHeading));
         const kt_double elapsed = math::Maximum(pScan->GetTime() - fromTime, 0.0);
-        // A weak match may not turn the heading past the floor, however long since: during a fast
-        // spin it can be 10-20 degrees off (Spain K), and a strong match later corrects a real
-        // error.
-        const kt_double limit = response < m_SequentialHeadingGate.weakResponse ?
-          m_SequentialHeadingGate.floor :
-          m_SequentialHeadingGate.floor + m_SequentialHeadingGate.perRadian * turn +
-          m_SequentialHeadingGate.driftRate * elapsed;
+        const kt_double limit = m_SequentialHeadingGate.floor +
+          m_SequentialHeadingGate.perRadian * turn + m_SequentialHeadingGate.driftRate * elapsed;
         if (correction > limit) {
           ++m_SequentialHeadingRejections;
           return false;
