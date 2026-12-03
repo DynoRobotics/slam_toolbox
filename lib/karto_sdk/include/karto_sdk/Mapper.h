@@ -2637,10 +2637,12 @@ public:
    * Makes new scans of this sensor predict from the pair (odometric, corrected) instead of the
    * last scan, so a correction from MatchOnly carries over to the next scan added. Valid while
    * the last scan is the one it was set on, with the same corrected pose: a new scan, a graph
-   * optimization that moves it, or a reset drops it. Not serialized.
+   * optimization that moves it, or a reset drops it. Not serialized. rTime is the anchoring
+   * scan's time: the sequential heading gate measures from it while the anchor is valid.
    */
   void SetPredictionAnchor(
-    const Name & rSensorName, const Pose2 & rOdometric, const Pose2 & rCorrected);
+    const Name & rSensorName, const Pose2 & rOdometric, const Pose2 & rCorrected,
+    kt_double time);
   kt_bool RemoveNodeFromGraph(Vertex<LocalizedRangeScan> *);
   void AddScanToLocalizationBuffer(LocalizedRangeScan * pScan, Vertex<LocalizedRangeScan> * scan_vertex);
   void ClearLocalizationBuffer();
@@ -2829,7 +2831,10 @@ protected:
     Pose2 lastScanCorrected;  // the last scan's corrected pose when set
     Pose2 odometric;
     Pose2 corrected;
+    kt_double time;  // the anchoring scan's time
   };
+  // The valid anchor for pScan's sensor (see PredictCorrectedPose), or nullptr.
+  const PredictionAnchor * ValidPredictionAnchor(const LocalizedRangeScan * pScan) const;
   std::map<std::string, PredictionAnchor> m_PredictionAnchors;
   // SetRunningScans replaced the running scans since the last scan was added: the next one is
   // not linked to the previous scan (MapperGraph::AddEdges). Not serialized.
@@ -2842,6 +2847,7 @@ protected:
     kt_double floor{0.0};      // rad
     kt_double perRadian{0.0};
     kt_double driftRate{0.0};  // rad/s
+    kt_double weakResponse{0.0};  // below this match response, the limit is the floor alone
   };
   SequentialHeadingGate m_SequentialHeadingGate;
   kt_int32u m_SequentialHeadingRejections{0};
@@ -3332,9 +3338,10 @@ public:
   // odometric prediction by more than odometry can be off by since the last scan: floor, plus
   // perRadian of the odometric turn, plus driftRate (rad/s) times the time since. Such a match
   // is a weak scan matched wrongly (an open view during a spin); the next scan tries again, and
-  // the limit grows with time, so a real large error is still taken. Not serialized.
+  // the limit grows with time, so a real large error is still taken. A match weaker than
+  // weakResponse gets the floor alone: it never takes a large turn. Not serialized.
   void setParamSequentialHeadingGate(
-    bool enabled, double floor, double perRadian, double driftRate);
+    bool enabled, double floor, double perRadian, double driftRate, double weakResponse);
   kt_int32u GetSequentialHeadingRejections() const {return m_SequentialHeadingRejections;}
   void setParamOdometryPriorFuseHeading(bool v);
   void setParamOdometryPriorStddevCrossPerMeter(double v);

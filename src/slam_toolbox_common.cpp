@@ -1028,7 +1028,7 @@ SlamToolbox::MovingAttempt SlamToolbox::correctMovingPose(
     keyframe_fix_covariance_ = applied_covariance;
   }
   mapper->SetPredictionAnchor(range_scan->GetSensorName(), range_scan->GetOdometricPose(),
-    attempt.applied);
+    attempt.applied, range_scan->GetTime());
   // The next keyframe is matched and linked against these, not the last scans added, which may
   // be far back by now.
   mapper->SetRunningScans(range_scan->GetSensorName(), reference);
@@ -1238,7 +1238,7 @@ SlamToolbox::StationaryAttempt SlamToolbox::correctStationaryPose(
   const Pose2 corrected =
     StationaryCorrection::applied(attempt.predicted, attempt.matched, attempt.verdict);
   mapper->SetPredictionAnchor(range_scan->GetSensorName(), range_scan->GetOdometricPose(),
-    corrected);
+    corrected, range_scan->GetTime());
   setTransformFromPoses(corrected, odom_pose, scan->header.stamp, false);
   publishPose(corrected, covariance, scan->header.stamp);
   RCLCPP_DEBUG(get_logger(), "Stationary correction: heading %.2f deg, position %s, response %.3f",

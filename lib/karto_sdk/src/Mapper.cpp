@@ -4664,9 +4664,9 @@ void Mapper::setParamOdometryPriorGateChi2(double v)
 }
 
 void Mapper::setParamSequentialHeadingGate(
-  bool enabled, double floor, double perRadian, double driftRate)
+  bool enabled, double floor, double perRadian, double driftRate, double weakResponse)
 {
-  m_SequentialHeadingGate = {enabled, floor, perRadian, driftRate};
+  m_SequentialHeadingGate = {enabled, floor, perRadian, driftRate, weakResponse};
 }
 
 void Mapper::setParamOdometryPriorStddevCrossPerMeter(double v)
@@ -4886,18 +4886,30 @@ kt_bool Mapper::Process(LocalizedRangeScan * pScan, Matrix3 * covariance)
     // correct scan (if not first scan)
     if (m_pUseScanMatching->GetValue() && pLastScan != NULL) {
       Pose2 bestPose;
-      m_pSequentialScanMatcher->MatchScan(pScan,
+      const kt_double response = m_pSequentialScanMatcher->MatchScan(pScan,
         m_pMapperSensorManager->GetRunningScans(pScan->GetSensorName()),
         bestPose,
         cov);
       if (m_SequentialHeadingGate.enabled) {
         const kt_double correction = fabs(math::NormalizeAngle(
           bestPose.GetHeading() - pScan->GetSensorPose().GetHeading()));
+        // From what the prediction came from: a keyframe correction's anchor while it holds (the
+        // last scan added may be minutes back, and the gate would be wide open), else the last
+        // scan.
+        const PredictionAnchor * anchor = ValidPredictionAnchor(pScan);
+        const kt_double fromHeading = anchor ? anchor->odometric.GetHeading() :
+          pLastScan->GetOdometricPose().GetHeading();
+        const kt_double fromTime = anchor ? anchor->time : pLastScan->GetTime();
         const kt_double turn = fabs(math::NormalizeAngle(
-          pScan->GetOdometricPose().GetHeading() - pLastScan->GetOdometricPose().GetHeading()));
-        const kt_double elapsed = math::Maximum(pScan->GetTime() - pLastScan->GetTime(), 0.0);
-        const kt_double limit = m_SequentialHeadingGate.floor +
-          m_SequentialHeadingGate.perRadian * turn + m_SequentialHeadingGate.driftRate * elapsed;
+          pScan->GetOdometricPose().GetHeading() - fromHeading));
+        const kt_double elapsed = math::Maximum(pScan->GetTime() - fromTime, 0.0);
+        // A weak match may not turn the heading past the floor, however long since: during a fast
+        // spin it can be 10-20 degrees off (Spain K), and a strong match later corrects a real
+        // error.
+        const kt_double limit = response < m_SequentialHeadingGate.weakResponse ?
+          m_SequentialHeadingGate.floor :
+          m_SequentialHeadingGate.floor + m_SequentialHeadingGate.perRadian * turn +
+          m_SequentialHeadingGate.driftRate * elapsed;
         if (correction > limit) {
           ++m_SequentialHeadingRejections;
           return false;
@@ -4944,12 +4956,8 @@ Pose2 Mapper::PredictCorrectedPose(const LocalizedRangeScan * pScan)
   if (pLastScan == NULL) {
     return pScan->GetCorrectedPose();
   }
-  const auto anchor = m_PredictionAnchors.find(pScan->GetSensorName().ToString());
-  if (anchor != m_PredictionAnchors.end() &&
-    anchor->second.lastScanId == pLastScan->GetUniqueId() &&
-    anchor->second.lastScanCorrected == pLastScan->GetCorrectedPose())
-  {
-    return Transform(anchor->second.odometric, anchor->second.corrected).TransformPose(
+  if (const PredictionAnchor * anchor = ValidPredictionAnchor(pScan)) {
+    return Transform(anchor->odometric, anchor->corrected).TransformPose(
       pScan->GetOdometricPose());
   }
   Transform lastTransform(pLastScan->GetOdometricPose(), pLastScan->GetCorrectedPose());
@@ -5013,8 +5021,27 @@ void Mapper::SetRunningScans(const Name & rSensorName, const LocalizedRangeScanV
   m_RunningScansReplaced = true;
 }
 
+const Mapper::PredictionAnchor * Mapper::ValidPredictionAnchor(
+  const LocalizedRangeScan * pScan) const
+{
+  const LocalizedRangeScan * pLastScan = m_pMapperSensorManager ?
+    m_pMapperSensorManager->GetLastScan(pScan->GetSensorName()) : NULL;
+  if (pLastScan == NULL) {
+    return nullptr;
+  }
+  const auto anchor = m_PredictionAnchors.find(pScan->GetSensorName().ToString());
+  if (anchor != m_PredictionAnchors.end() &&
+    anchor->second.lastScanId == pLastScan->GetUniqueId() &&
+    anchor->second.lastScanCorrected == pLastScan->GetCorrectedPose())
+  {
+    return &anchor->second;
+  }
+  return nullptr;
+}
+
 void Mapper::SetPredictionAnchor(
-  const Name & rSensorName, const Pose2 & rOdometric, const Pose2 & rCorrected)
+  const Name & rSensorName, const Pose2 & rOdometric, const Pose2 & rCorrected,
+  kt_double time)
 {
   LocalizedRangeScan * pLastScan = m_pMapperSensorManager ?
     m_pMapperSensorManager->GetLastScan(rSensorName) : NULL;
@@ -5022,7 +5049,7 @@ void Mapper::SetPredictionAnchor(
     return;
   }
   m_PredictionAnchors[rSensorName.ToString()] =
-    {pLastScan->GetUniqueId(), pLastScan->GetCorrectedPose(), rOdometric, rCorrected};
+    {pLastScan->GetUniqueId(), pLastScan->GetCorrectedPose(), rOdometric, rCorrected, time};
 }
 
 kt_bool Mapper::ProcessAgainstNodesNearBy(LocalizedRangeScan * pScan, kt_bool addScanToLocalizationBuffer, Matrix3 * covariance)
