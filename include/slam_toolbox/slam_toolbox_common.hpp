@@ -272,6 +272,9 @@ protected:
   double keyframe_ridge_remaining_{0.0};
   // The standard deviations of a match's position along its least and most certain axes (m).
   static std::pair<double, double> positionStddevs(const karto::Matrix3 & covariance);
+  // Position stddevs for the ridge rule: the prior-fused covariance when the last sequential
+  // match fused the odometry prior, else the match's.
+  std::pair<double, double> ridgeStddevs(const karto::Matrix3 & match_covariance) const;
   // A ridge (keyframe_ridge_stddev, keyframe_ridge_ratio): uncertain along one axis, as along a
   // corridor, not merely uncertain, as among small scattered objects.
   bool isRidge(double major_stddev, double minor_stddev) const;

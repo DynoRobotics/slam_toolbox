@@ -877,6 +877,21 @@ std::pair<double, double> SlamToolbox::positionStddevs(const Matrix3 & covarianc
 }
 
 /*****************************************************************************/
+std::pair<double, double> SlamToolbox::ridgeStddevs(const Matrix3 & match_covariance) const
+/*****************************************************************************/
+{
+  // With odometry_prior_fusion the sequential matcher returns the geometry covariance of the
+  // whole search window, so a corridor reads as a ridge on every scan. What matters for the
+  // keyframe rule is how uncertain the applied pose is, and the prior bounds that along the
+  // corridor until the odometry since the last graph scan has drifted.
+  const karto::ScanMatcher * matcher = smapper_->getMapper()->GetSequentialScanMatcher();
+  if (matcher && matcher->GetLastMatch().valid && matcher->GetLastMatch().prior) {
+    return positionStddevs(matcher->GetLastMatch().poseCovariance);
+  }
+  return positionStddevs(match_covariance);
+}
+
+/*****************************************************************************/
 bool SlamToolbox::isRidge(double major_stddev, double minor_stddev) const
 /*****************************************************************************/
 {
@@ -977,7 +992,7 @@ SlamToolbox::MovingAttempt SlamToolbox::correctMovingPose(
   covariance.SetToIdentity();
   attempt.response = mapper->MatchAgainst(range_scan.get(), reference, &covariance);
   attempt.matched = range_scan->GetCorrectedPose();
-  std::tie(attempt.major_stddev, attempt.minor_stddev) = positionStddevs(covariance);
+  std::tie(attempt.major_stddev, attempt.minor_stddev) = ridgeStddevs(covariance);
   // keyframe_ridge_max_nearby: past that many graph scans this close, a ridge is corrected.
   const bool ridge_full = keyframe_ridge_max_nearby_ > 0 &&
     keyframesNear(sensor, keyframe_ridge_radius_, keyframe_ridge_max_nearby_) >=
@@ -1113,7 +1128,7 @@ LocalizedRangeScan * SlamToolbox::addScan(
       }
     }
     // A scan added in a ridge hold that is a ridge itself keeps the hold going.
-    const auto [major_stddev, minor_stddev] = positionStddevs(covariance);
+    const auto [major_stddev, minor_stddev] = ridgeStddevs(covariance);
     if (keyframe_ridge_remaining_ > 0.0 && isRidge(major_stddev, minor_stddev)) {
       keyframe_ridge_remaining_ = keyframe_ridge_hold_distance_;
     }
