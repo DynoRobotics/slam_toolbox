@@ -970,6 +970,7 @@ SlamToolbox::MovingAttempt SlamToolbox::correctMovingPose(
   LocalizedRangeScanVector reference;
   for (std::size_t i = 0; i < count; ++i) {
     reference.push_back(near[i].second);
+    attempt.reference_ids.push_back(near[i].second->GetUniqueId());
   }
 
   Matrix3 covariance;

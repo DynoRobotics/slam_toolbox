@@ -301,6 +301,23 @@ public:
       std::fclose(f);
     }
     writeGated(out_prefix + "_gated.csv");
+    {
+      FILE * f = std::fopen((out_prefix + "_events.csv").c_str(), "w");
+      std::fprintf(f, "stamp_ns,kind,id,pred_x,pred_y,pred_yaw,match_x,match_y,match_yaw,"
+        "applied_x,applied_y,applied_yaw,response,major_stddev,minor_stddev,references\n");
+      for (const Event & e : events_) {
+        std::fprintf(f, "%ld,%s,%d,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.4f,%.4f,%.4f,",
+          e.stamp_ns, e.kind, e.id, e.predicted.GetX(), e.predicted.GetY(),
+          e.predicted.GetHeading(), e.matched.GetX(), e.matched.GetY(), e.matched.GetHeading(),
+          e.applied.GetX(), e.applied.GetY(), e.applied.GetHeading(), e.response,
+          e.major_stddev, e.minor_stddev);
+        for (std::size_t i = 0; i < e.references.size(); ++i) {
+          std::fprintf(f, "%s%d", i ? ";" : "", e.references[i]);
+        }
+        std::fprintf(f, "\n");
+      }
+      std::fclose(f);
+    }
     const auto & loops = smapper_->getMapper()->GetGraph()->GetLoopClosureStats();
     RCLCPP_INFO(get_logger(),
       "offline_replay: %zu scans read, %zu processed, %zu without odom, %zu paused, "
@@ -373,6 +390,9 @@ protected:
     }
     if (action == ScanAction::CorrectMoving) {
       const MovingAttempt a = correctMovingPose(laser, scan, pose);
+      events_.push_back({stamp_ns, a.ridge ? "ridge" : (a.accepted ? "corrected" : "rejected"), -1,
+          a.predicted, a.matched, a.accepted ? a.applied : a.predicted, a.response,
+          a.major_stddev, a.minor_stddev, a.reference_ids});
       moving_stddevs_.push_back(a.major_stddev);
       moving_minor_stddevs_.push_back(a.minor_stddev);
       moving_ratios_.push_back(a.minor_stddev > 0.0 ? a.major_stddev / a.minor_stddev : 1e9);
@@ -406,6 +426,8 @@ protected:
     }
     if (range_scan) {
       track_.emplace_back(stamp_ns, range_scan->GetCorrectedPose());
+      events_.push_back({stamp_ns, "added", range_scan->GetUniqueId(), pose,
+          range_scan->GetCorrectedPose(), range_scan->GetCorrectedPose(), -1.0, 0.0, 0.0, {}});
       const karto::ScanMatcher * matcher = smapper_->getMapper()->GetSequentialScanMatcher();
       online_[range_scan->GetUniqueId()] =
         {rclcpp::Time(scan->header.stamp).nanoseconds(), range_scan->GetCorrectedPose(),
@@ -610,6 +632,19 @@ private:
   std::vector<std::pair<int64_t, StationaryAttempt>> corrections_;
   // Every pose the robot was given, by scan stamp (_track.csv).
   std::vector<std::pair<int64_t, karto::Pose2>> track_;
+  // Each keyframe correction attempt and each scan added, with what it was matched against
+  // (_events.csv). For "added", predicted is the odom pose (not a map pose) and no references
+  // are logged.
+  struct Event
+  {
+    int64_t stamp_ns;
+    const char * kind;
+    int id;
+    karto::Pose2 predicted, matched, applied;
+    double response, major_stddev, minor_stddev;
+    std::vector<int> references;
+  };
+  std::vector<Event> events_;
   // Each keyframe correction match's major position stddev, and how many were ridges.
   std::vector<double> moving_stddevs_;
   std::vector<double> moving_responses_, moving_jumps_, moving_turns_;

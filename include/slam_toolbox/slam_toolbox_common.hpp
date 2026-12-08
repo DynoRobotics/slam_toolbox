@@ -187,6 +187,8 @@ protected:
     // Standard deviation of the match's position along its least and most certain axes (m).
     double major_stddev{0.0};
     double minor_stddev{0.0};
+    // The graph scans matched against (unique ids), nearest first.
+    std::vector<int> reference_ids;
   };
   MovingAttempt correctMovingPose(
     karto::LaserRangeFinder * laser, const sensor_msgs::msg::LaserScan::ConstSharedPtr & scan,
