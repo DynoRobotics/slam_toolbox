@@ -3486,20 +3486,34 @@ Pose2 MapperGraph::ComputeWeightedMean(
   const std::vector<Matrix3> & rCovariances) const
 {
   assert(rMeans.size() == rCovariances.size());
+  if (rMeans.size() == 1) {
+    return rMeans.front();
+  }
 
-  // compute sum of inverses and create inverse list
+  // Matrix3::Inverse treats a determinant under 1e-14 as singular and then returns the
+  // undivided cofactors (its assert is compiled out): a sharp match fused with a tight odometry
+  // prior (mm position, sub-mrad heading) has a determinant near 1e-15, and the weighted mean
+  // collapsed to the map origin. Only an exactly singular matrix fails here; then keep the
+  // sequential match (the first mean).
+  const kt_double tolerance = std::numeric_limits<kt_double>::min();
   std::vector<Matrix3> inverses;
   inverses.reserve(rCovariances.size());
 
   Matrix3 sumOfInverses;
   const_forEach(std::vector<Matrix3>, &rCovariances)
   {
-    Matrix3 inverse = iter->Inverse();
+    Matrix3 inverse;
+    if (!iter->InverseFast(inverse, tolerance)) {
+      return rMeans.front();
+    }
     inverses.push_back(inverse);
 
     sumOfInverses += inverse;
   }
-  Matrix3 inverseOfSumOfInverses = sumOfInverses.Inverse();
+  Matrix3 inverseOfSumOfInverses;
+  if (!sumOfInverses.InverseFast(inverseOfSumOfInverses, tolerance)) {
+    return rMeans.front();
+  }
 
   // compute weighted mean
   Pose2 accumulatedPose;
@@ -3532,6 +3546,20 @@ Pose2 MapperGraph::ComputeWeightedMean(
   thetaX /= rMeans.size();
   thetaY /= rMeans.size();
   accumulatedPose.SetHeading(atan2(thetaY, thetaX));
+
+  // Along a corridor every mean has almost no position information, so their summed information
+  // is nearly singular there, and the position-heading terms divided by it threw the mean tens
+  // of metres along the corridor (ring_s1: 42 m). A weighted mean belongs among its means: if it
+  // lands further from the sequential match than the furthest mean, keep the sequential match.
+  const Vector2<kt_double> & rFirst = rMeans.front().GetPosition();
+  kt_double spread = 0.0;
+  const_forEach(Pose2Vector, &rMeans)
+  {
+    spread = math::Maximum(spread, (iter->GetPosition() - rFirst).Length());
+  }
+  if ((accumulatedPose.GetPosition() - rFirst).Length() > spread + 0.01) {
+    return rMeans.front();
+  }
 
   return accumulatedPose;
 }
