@@ -1742,6 +1742,16 @@ public:
     kt_bool doRefineMatch = true);
 
   /**
+   * After the fine stage (from coarseHeading to rMean): if it turned the heading and
+   * FineResearchOffset is wider than the fine stage's cell, search the position again at the
+   * new heading, keep the shift along the axes the scan fixes, then run the fine stage again.
+   * Returns the response of the last search.
+   */
+  kt_double ResearchAtFineHeading(
+    LocalizedRangeScan * pScan, kt_double coarseHeading, kt_bool doPenalize, Pose2 & rMean,
+    Matrix3 & rCovariance, kt_double response);
+
+  /**
    * Finds the best pose for the scan centering the search in the correlation grid
    * at the given pose and search in the space by the vector and angular offsets
    * in increments of the given resolutions
@@ -3084,6 +3094,14 @@ protected:
   Parameter<kt_bool> * m_pReflectorFuseHeading;
   // Whether loop closure (coarse loop matcher and fine match) uses the reflectors too.
   Parameter<kt_bool> * m_pReflectorsInLoopClosure;
+  // Not serialized. The coarse stage only tries headings coarse_angle_resolution apart, and at
+  // a slightly wrong heading it picks a position shifted to compensate, which the fine stage's
+  // one cell cannot undo. When the fine stage turns the heading, the position is searched again
+  // at the new heading within this half-width (m); 0 is off (stock).
+  Parameter<kt_double> * m_pFineResearchOffset;
+  // The re-search's shift is kept only along axes whose coarse positional stddev (m) is within
+  // this: along a corridor the score is flat and the shift would be a random walk.
+  Parameter<kt_double> * m_pFineResearchMaxStddev;
   // Loop closure in a featureless corridor (REFLECTOR_SLAM.md §5.9), not serialized:
   // L1: the loop matcher's coarse covariance from the relative-window 3x3 moments.
   Parameter<kt_bool> * m_pLoopMatchRelativeCovariance;
@@ -3238,6 +3256,8 @@ public:
   double getParamReflectorConsistencyGateChi2();
   bool getParamReflectorFuseHeading();
   bool getParamReflectorsInLoopClosure();
+  double getParamFineResearchOffset();
+  double getParamFineResearchMaxStddev();
   bool getParamLoopMatchRelativeCovariance();
   bool getParamLoopClosureCoarseCovariance();
   bool getParamLoopClosureMoveScan();
@@ -3308,6 +3328,8 @@ public:
   void setParamReflectorConsistencyGateChi2(double d);
   void setParamReflectorFuseHeading(bool b);
   void setParamReflectorsInLoopClosure(bool b);
+  void setParamFineResearchOffset(double d);
+  void setParamFineResearchMaxStddev(double d);
   void setParamLoopMatchRelativeCovariance(bool b);
   void setParamLoopClosureCoarseCovariance(bool b);
   void setParamLoopClosureMoveScan(bool b);

@@ -619,6 +619,20 @@ void SMapper::configure(const rclcpp::Node::SharedPtr & node)
   node->get_parameter("use_reflectors_in_loop_closure", use_reflectors_in_loop_closure);
   mapper_->setParamReflectorsInLoopClosure(use_reflectors_in_loop_closure);
 
+  double fine_research_offset = 0.0;
+  if (!node->has_parameter("fine_research_offset")) {
+    node->declare_parameter("fine_research_offset", fine_research_offset);
+  }
+  node->get_parameter("fine_research_offset", fine_research_offset);
+  mapper_->setParamFineResearchOffset(fine_research_offset);
+
+  double fine_research_max_stddev = 0.06;
+  if (!node->has_parameter("fine_research_max_stddev")) {
+    node->declare_parameter("fine_research_max_stddev", fine_research_max_stddev);
+  }
+  node->get_parameter("fine_research_max_stddev", fine_research_max_stddev);
+  mapper_->setParamFineResearchMaxStddev(fine_research_max_stddev);
+
   // Loop closure in a featureless corridor (REFLECTOR_SLAM.md §5.9).
   bool loop_match_relative_covariance = false;
   if (!node->has_parameter("loop_match_relative_covariance")) {

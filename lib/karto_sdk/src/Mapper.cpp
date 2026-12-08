@@ -691,6 +691,7 @@ kt_double ScanMatcher::MatchScan(
   }
 
   if (doRefineMatch) {
+    const kt_double coarseHeading = rMean.GetHeading();
     Vector2<kt_double> fineSearchOffset(coarseSearchResolution * 0.5);
     Vector2<kt_double> fineSearchResolution(m_pCorrelationGrid->GetResolution(),
       m_pCorrelationGrid->GetResolution());
@@ -698,6 +699,8 @@ kt_double ScanMatcher::MatchScan(
         0.5 * m_pMapper->m_pCoarseAngleResolution->GetValue(),
         m_pMapper->m_pFineSearchAngleOffset->GetValue(),
         doPenalize, rMean, rCovariance, true);
+    bestResponse = ResearchAtFineHeading(pScan, coarseHeading, doPenalize, rMean, rCovariance,
+        bestResponse);
   }
 
   // One reflector fixes position but not heading: the score is a ridge of poses rotating about
@@ -794,6 +797,47 @@ void ScanMatcher::operator()(const kt_double & y) const
           math::NormalizeAngle(angle)));
     }
   }
+}
+
+kt_double ScanMatcher::ResearchAtFineHeading(
+  LocalizedRangeScan * pScan, kt_double coarseHeading, kt_bool doPenalize, Pose2 & rMean,
+  Matrix3 & rCovariance, kt_double response)
+{
+  const kt_double cell = m_pCorrelationGrid->GetResolution();
+  const kt_double offset = m_pMapper->m_pFineResearchOffset->GetValue();
+  const kt_double angleResolution = m_pMapper->m_pFineSearchAngleOffset->GetValue();
+  if (offset <= cell ||
+    std::fabs(math::NormalizeAngle(rMean.GetHeading() - coarseHeading)) < 0.5 * angleResolution)
+  {
+    return response;
+  }
+  // Position only, at the fine heading. Fine mode keeps the coarse positional covariance; the
+  // angular part comes from the last fine stage below, so this search's is discarded.
+  const Pose2 center = rMean;
+  Matrix3 discarded = rCovariance;
+  CorrelateScan(pScan, center, Vector2<kt_double>(offset, offset), Vector2<kt_double>(cell, cell),
+    0.0, angleResolution, doPenalize, rMean, discarded, true);
+  // Keep the shift only along axes the scan fixes (coarse positional stddev within
+  // FineResearchMaxStddev): along a corridor the score is flat, and the shift would be an
+  // arbitrary point on the ridge, a random walk along the corridor.
+  const kt_double a = rCovariance(0, 0);
+  const kt_double b = rCovariance(0, 1);
+  const kt_double d = rCovariance(1, 1);
+  const kt_double phi = 0.5 * std::atan2(2.0 * b, a - d);
+  const kt_double mid = 0.5 * (a + d);
+  const kt_double spread = std::sqrt(math::Square(0.5 * (a - d)) + math::Square(b));
+  const kt_double limit = math::Square(m_pMapper->m_pFineResearchMaxStddev->GetValue());
+  const kt_double ux = std::cos(phi);
+  const kt_double uy = std::sin(phi);
+  const kt_double dx = rMean.GetX() - center.GetX();
+  const kt_double dy = rMean.GetY() - center.GetY();
+  const kt_double alongMajor = mid + spread <= limit ? dx * ux + dy * uy : 0.0;
+  const kt_double alongMinor = mid - spread <= limit ? -dx * uy + dy * ux : 0.0;
+  const Pose2 researched(center.GetX() + alongMajor * ux - alongMinor * uy,
+    center.GetY() + alongMajor * uy + alongMinor * ux, rMean.GetHeading());
+  return CorrelateScan(pScan, researched, Vector2<kt_double>(cell, cell),
+      Vector2<kt_double>(cell, cell), 0.5 * m_pMapper->m_pCoarseAngleResolution->GetValue(),
+      angleResolution, doPenalize, rMean, rCovariance, true);
 }
 
 /**
@@ -1639,6 +1683,7 @@ ScanMatcher::SourceEstimate ScanMatcher::EstimateSource(
   kt_double conditionalHeadingVariance = full(2, 2);
   if (doRefineMatch) {
     Matrix3 fineCovariance = coarseCovariance;
+    const kt_double coarseHeading = estimate.mean.GetHeading();
     const Vector2<kt_double> fineSearchOffset(rCoarseSearchResolution * 0.5);
     const Vector2<kt_double> fineSearchResolution(m_pCorrelationGrid->GetResolution(),
       m_pCorrelationGrid->GetResolution());
@@ -1646,6 +1691,8 @@ ScanMatcher::SourceEstimate ScanMatcher::EstimateSource(
         fineSearchResolution, 0.5 * coarseAngleResolution,
         m_pMapper->m_pFineSearchAngleOffset->GetValue(), doPenalize, estimate.mean,
         fineCovariance, true);
+    estimate.response = ResearchAtFineHeading(pScan, coarseHeading, doPenalize, estimate.mean,
+        fineCovariance, estimate.response);
     conditionalHeadingVariance = fineCovariance(2, 2);
   }
 
@@ -3933,6 +3980,16 @@ void Mapper::InitializeParameters()
     "Whether loop closure uses the reflectors too.",
     false, GetParameterManager());
 
+  m_pFineResearchOffset = new Parameter<kt_double>(
+    "FineResearchOffset",
+    "Half-width of the position search redone at the fine heading when it turned; 0 is off.",
+    0.0, GetParameterManager());
+
+  m_pFineResearchMaxStddev = new Parameter<kt_double>(
+    "FineResearchMaxStddev",
+    "The re-search's shift is kept along axes with coarse positional stddev within this.",
+    0.06, GetParameterManager());
+
   m_pLoopMatchRelativeCovariance = new Parameter<kt_bool>(
     "LoopMatchRelativeCovariance",
     "Loop matcher coarse covariance from the relative-window 3x3 moments.",
@@ -4307,6 +4364,14 @@ bool Mapper::getParamReflectorsInLoopClosure()
 {
   return static_cast<bool>(m_pReflectorsInLoopClosure->GetValue());
 }
+double Mapper::getParamFineResearchOffset()
+{
+  return static_cast<double>(m_pFineResearchOffset->GetValue());
+}
+double Mapper::getParamFineResearchMaxStddev()
+{
+  return static_cast<double>(m_pFineResearchMaxStddev->GetValue());
+}
 bool Mapper::getParamLoopMatchRelativeCovariance()
 {
   return static_cast<bool>(m_pLoopMatchRelativeCovariance->GetValue());
@@ -4617,6 +4682,14 @@ void Mapper::setParamReflectorFuseHeading(bool b)
 void Mapper::setParamReflectorsInLoopClosure(bool b)
 {
   m_pReflectorsInLoopClosure->SetValue((kt_bool)b);
+}
+void Mapper::setParamFineResearchOffset(double d)
+{
+  m_pFineResearchOffset->SetValue((kt_double)d);
+}
+void Mapper::setParamFineResearchMaxStddev(double d)
+{
+  m_pFineResearchMaxStddev->SetValue((kt_double)d);
 }
 void Mapper::setParamLoopMatchRelativeCovariance(bool b)
 {
